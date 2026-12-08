@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import {
   Send,
@@ -19,14 +19,25 @@ import {
   Edit2,
   BookOpen,
   Crown,
-  Layers,
-  Info,
+  Volume2,
+  VolumeX,
+  Download,
+  Search,
+  Mic,
+  MicOff,
+  Paperclip,
+  Globe,
+  FileText,
+  Image as ImageIcon,
+  X,
+  Lightbulb,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Modal } from '@/components/ui/modal';
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
+import { PROMPT_TEMPLATES } from '@/lib/ai/prompt-templates';
 import {
   getLocalConversations,
   saveLocalConversation,
@@ -36,9 +47,42 @@ import {
   LocalConversation,
   LocalMessage,
 } from '@/lib/storage';
-import { SUPPORTED_MODELS, ModelDescriptor, getModelDescriptor } from '@/lib/ai/providers';
+import { getModelDescriptor } from '@/lib/ai/providers';
 import { getLocalKnowledgeCollections, searchKnowledgeBase } from '@/lib/ai/knowledge';
-import { checkAndIncrementDailyUsage, getClientSubscription, SUBSCRIPTION_PLANS } from '@/lib/subscription';
+import { checkAndIncrementDailyUsage } from '@/lib/subscription';
+
+interface SpeechRecognitionResultItem {
+  isFinal: boolean;
+  0: { transcript: string };
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultItem>;
+}
+
+interface BrowserSpeechRecognition {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  data: string;
+  isImage: boolean;
+}
 
 interface Message {
   id: string;
@@ -55,7 +99,9 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
   isLastAssistant,
   isLoading,
   copiedId,
+  speakingId,
   onCopy,
+  onSpeak,
   onRegenerate,
   onEdit,
 }: {
@@ -63,7 +109,9 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
   isLastAssistant: boolean;
   isLoading: boolean;
   copiedId: string | null;
+  speakingId: string | null;
   onCopy: (id: string, text: string) => void;
+  onSpeak: (id: string, text: string) => void;
   onRegenerate: () => void;
   onEdit?: (text: string) => void;
 }) {
@@ -134,6 +182,28 @@ const ChatMessageBubble = React.memo(function ChatMessageBubble({
                 )}
               </button>
 
+              <button
+                onClick={() => onSpeak(message.id, message.content)}
+                aria-label={speakingId === message.id ? "Stop voice audio" : "Listen to response"}
+                className={`flex items-center gap-1 rounded px-2 py-1 transition-colors ${
+                  speakingId === message.id
+                    ? 'bg-blue-600/30 text-blue-400 border border-blue-500/40'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {speakingId === message.id ? (
+                  <>
+                    <VolumeX className="h-3.5 w-3.5 animate-pulse text-blue-400" />
+                    <span className="text-[11px]">Stop audio</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span className="text-[11px]">Listen</span>
+                  </>
+                )}
+              </button>
+
               {isLastAssistant && !isLoading && (
                 <button
                   onClick={onRegenerate}
@@ -187,25 +257,53 @@ export default function ChatAssistantPage() {
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [attachKnowledge, setAttachKnowledge] = useState(false);
   const [knowledgeDocCount, setKnowledgeDocCount] = useState(0);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [searchThreadQuery, setSearchThreadQuery] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [webSearch, setWebSearch] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const userScrolledUpRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+
+  const filteredConversations = useMemo(() => {
+    if (!searchThreadQuery.trim()) return conversations;
+    const q = searchThreadQuery.toLowerCase();
+    return conversations.filter((c) => c.title.toLowerCase().includes(q));
+  }, [conversations, searchThreadQuery]);
 
   // Load knowledge collection info
   useEffect(() => {
-    const collections = getLocalKnowledgeCollections();
-    const count = collections.reduce((acc, c) => acc + c.documents.length, 0);
-    setKnowledgeDocCount(count);
+    const timer = setTimeout(() => {
+      const collections = getLocalKnowledgeCollections();
+      const count = collections.reduce((acc, c) => acc + c.documents.length, 0);
+      setKnowledgeDocCount(count);
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
-  // Cleanup in-flight requests on unmount
+  // Cleanup in-flight requests and voice recognition on unmount
   useEffect(() => {
     return () => {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
       }
     };
   }, []);
@@ -241,7 +339,10 @@ export default function ChatAssistantPage() {
   }, []);
 
   useEffect(() => {
-    loadConversations();
+    const timer = setTimeout(() => {
+      void loadConversations();
+    }, 0);
+    return () => clearTimeout(timer);
   }, [loadConversations]);
 
   const handleScroll = () => {
@@ -289,6 +390,161 @@ export default function ChatAssistantPage() {
     }
     setIsLoading(false);
   }, []);
+
+  const handleSpeak = useCallback(
+    (id: string, text: string) => {
+      if (typeof window === 'undefined' || !window.speechSynthesis) return;
+
+      if (speakingId === id) {
+        window.speechSynthesis.cancel();
+        setSpeakingId(null);
+        return;
+      }
+
+      window.speechSynthesis.cancel();
+      // Clean markdown code blocks and symbols for natural voice playback
+      const cleanText = text
+        .replace(/```[\s\S]*?```/g, 'Code block omitted.')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/[#*_~>]/g, '')
+        .trim();
+
+      if (!cleanText) return;
+
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      utterance.onend = () => setSpeakingId(null);
+      utterance.onerror = () => setSpeakingId(null);
+
+      setSpeakingId(id);
+      window.speechSynthesis.speak(utterance);
+    },
+    [speakingId]
+  );
+
+  const handleExportChat = useCallback(() => {
+    if (messages.length === 0) return;
+    const activeTitle = conversations.find((c) => c.id === activeConversationId)?.title || 'ApexAI Chat Thread';
+    const dateStr = new Date().toISOString().slice(0, 10);
+    let md = `# ${activeTitle}\n*Exported from ApexAI Enterprise Suite on ${new Date().toLocaleString()}*\n\n---\n\n`;
+    for (const msg of messages) {
+      if (msg.id === 'welcome') continue;
+      const roleLabel = msg.role === 'user' ? '👤 User' : `🤖 Assistant (${msg.modelUsed || model})`;
+      md += `### ${roleLabel}\n*${new Date(msg.createdAt).toLocaleString()}*\n\n${msg.content}\n\n---\n\n`;
+    }
+
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `apexai-chat-${dateStr}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [messages, conversations, activeConversationId, model]);
+
+  // Live Speech-to-Text Dictation
+  const toggleListening = useCallback(() => {
+    if (typeof window === 'undefined') return;
+
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionConstructor;
+      webkitSpeechRecognition?: SpeechRecognitionConstructor;
+    };
+    const SpeechRecognitionClass = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (!SpeechRecognitionClass) {
+      alert('Live Speech Recognition is supported in Chrome, Edge, and Safari. Please use a supported browser.');
+      return;
+    }
+
+    if (isListening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognitionClass();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-US';
+
+      recognition.onstart = () => {
+        setIsListening(true);
+      };
+
+      recognition.onresult = (event: SpeechRecognitionEventLike) => {
+        let finalTranscript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          }
+        }
+        const cleaned = finalTranscript.trim();
+        if (cleaned) {
+          setInput((prev) => (prev ? `${prev.trimEnd()} ${cleaned}` : cleaned));
+        }
+      };
+
+      recognition.onerror = (e: unknown) => {
+        console.warn('Speech recognition error:', e);
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (e) {
+      console.warn('Could not start speech recognition:', e);
+      setIsListening(false);
+    }
+  }, [isListening]);
+
+  // File & Document Attachments Handler
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    Array.from(files).forEach((file) => {
+      const isImg = file.type.startsWith('image/');
+      const reader = new FileReader();
+
+      reader.onload = () => {
+        const content = (reader.result as string) || '';
+        const newAtt: ChatAttachment = {
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          type: file.type || (isImg ? 'image/png' : 'text/plain'),
+          size: file.size,
+          data: content,
+          isImage: isImg,
+        };
+        setAttachments((prev) => [...prev, newAtt]);
+      };
+
+      if (isImg) {
+        reader.readAsDataURL(file);
+      } else {
+        reader.readAsText(file);
+      }
+    });
+
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  };
 
   const startNewConversation = () => {
     handleStopGeneration();
@@ -376,7 +632,18 @@ export default function ChatAssistantPage() {
   };
 
   const sendMessage = async (textToSend: string, isRegenerate = false) => {
-    if (!textToSend.trim() || isLoading) return;
+    const hasAttachments = !isRegenerate && attachments.length > 0;
+    const effectiveText = textToSend.trim() || (hasAttachments ? 'Please analyze the attached file(s).' : '');
+    if (!effectiveText || isLoading) return;
+
+    if (isListening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setIsListening(false);
+    }
 
     // Check daily message usage limit
     const usageCheck = checkAndIncrementDailyUsage();
@@ -404,7 +671,9 @@ export default function ChatAssistantPage() {
     const userMessage: Message = {
       id: `usr-${Date.now()}`,
       role: 'user',
-      content: textToSend.trim(),
+      content: hasAttachments
+        ? `${effectiveText}\n\n${attachments.map((a) => `📎 Attached: **${a.name}**`).join('  ')}`
+        : effectiveText,
       createdAt: new Date().toISOString(),
     };
 
@@ -422,7 +691,7 @@ export default function ChatAssistantPage() {
     if (attachKnowledge) {
       const collections = getLocalKnowledgeCollections();
       const allDocs = collections.flatMap((c) => c.documents);
-      const retrieved = searchKnowledgeBase(textToSend, allDocs, 3);
+      const retrieved = searchKnowledgeBase(effectiveText, allDocs, 3);
       if (retrieved.length > 0) {
         knowledgeContext = retrieved.join('\n\n---\n\n');
       }
@@ -431,7 +700,7 @@ export default function ChatAssistantPage() {
     // Ensure conversation session exists
     let convId = activeConversationId;
     if (!convId) {
-      const titleSnippet = textToSend.slice(0, 32) + (textToSend.length > 32 ? '...' : '');
+      const titleSnippet = effectiveText.slice(0, 32) + (effectiveText.length > 32 ? '...' : '');
 
       if (isSupabaseConfigured()) {
         try {
@@ -478,6 +747,8 @@ export default function ChatAssistantPage() {
       createdAt: new Date().toISOString(),
     };
 
+    const currentAttachments = [...attachments];
+    setAttachments([]);
     setMessages([...newMessages, assistantMessage]);
 
     try {
@@ -492,6 +763,8 @@ export default function ChatAssistantPage() {
           conversationId: convId,
           model,
           knowledgeContext: knowledgeContext || undefined,
+          webSearch: webSearch || undefined,
+          attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
         }),
       });
 
@@ -607,12 +880,24 @@ export default function ChatAssistantPage() {
           New Conversation
         </Button>
 
-        <div className="mt-4 flex-1 overflow-y-auto space-y-1">
+        {/* Thread Search */}
+        <div className="relative mt-3">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+          <input
+            type="text"
+            value={searchThreadQuery}
+            onChange={(e) => setSearchThreadQuery(e.target.value)}
+            placeholder="Search threads..."
+            className="w-full rounded-lg border border-slate-800 bg-slate-950 pl-8 pr-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-blue-500 focus:outline-none"
+          />
+        </div>
+
+        <div className="mt-3 flex-1 overflow-y-auto space-y-1">
           <p className="px-2 pb-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-            Recent Threads ({conversations.length})
+            Recent Threads ({filteredConversations.length})
           </p>
-          {conversations.length > 0 ? (
-            conversations.map((c) => (
+          {filteredConversations.length > 0 ? (
+            filteredConversations.map((c) => (
               <div
                 key={c.id}
                 onClick={() => selectConversation(c.id)}
@@ -634,7 +919,7 @@ export default function ChatAssistantPage() {
             ))
           ) : (
             <div className="px-2 py-4 text-center text-xs text-slate-500">
-              No saved conversations yet.
+              {searchThreadQuery ? 'No matching threads found.' : 'No saved conversations yet.'}
             </div>
           )}
         </div>
@@ -728,6 +1013,15 @@ export default function ChatAssistantPage() {
 
           <div className="flex items-center gap-2">
             <Button
+              onClick={handleExportChat}
+              variant="outline"
+              size="sm"
+              leftIcon={<Download className="h-3.5 w-3.5" />}
+              title="Export Conversation to Markdown"
+            >
+              <span className="hidden sm:inline">Export</span>
+            </Button>
+            <Button
               onClick={() => setConfirmClearModal(true)}
               variant="outline"
               size="sm"
@@ -773,7 +1067,9 @@ export default function ChatAssistantPage() {
               isLastAssistant={message.role === 'assistant' && index === messages.length - 1}
               isLoading={isLoading}
               copiedId={copiedId}
+              speakingId={speakingId}
               onCopy={handleCopy}
+              onSpeak={handleSpeak}
               onRegenerate={handleRegenerate}
               onEdit={message.role === 'user' ? handleEditPrompt : undefined}
             />
@@ -839,8 +1135,60 @@ export default function ChatAssistantPage() {
             e.preventDefault();
             sendMessage(input);
           }}
-          className="p-3 sm:p-4 bg-slate-950/60 border-t border-slate-800/80"
+          className="p-3 sm:p-4 bg-slate-950/60 border-t border-slate-800/80 space-y-2.5"
         >
+          {/* File Attachments Preview Pill Strip */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 pb-1">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-950/40 px-2.5 py-1 text-xs text-blue-200 shadow-sm"
+                >
+                  {att.isImage ? (
+                    <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 text-blue-400" />
+                  )}
+                  <span className="max-w-[150px] truncate text-[11px] font-medium">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(att.id)}
+                    aria-label="Remove attachment"
+                    className="ml-1 rounded p-0.5 text-blue-300 hover:bg-blue-900/60 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Voice Listening Active Notification */}
+          {isListening && (
+            <div className="flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-1.5 text-xs text-red-200 animate-pulse">
+              <span className="h-2 w-2 rounded-full bg-red-400" />
+              <span className="font-medium">Live Dictation Active: Speak naturally into your microphone...</span>
+              <button
+                type="button"
+                onClick={toggleListening}
+                className="ml-auto text-[11px] underline font-semibold text-red-300 hover:text-white"
+              >
+                Stop
+              </button>
+            </div>
+          )}
+
+          {/* Hidden File Input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.txt,.md,.csv,.docx"
+            onChange={handleFileUpload}
+            className="hidden"
+          />
+
           <div className="flex items-end gap-2">
             <textarea
               ref={textareaRef}
@@ -877,7 +1225,7 @@ export default function ChatAssistantPage() {
                 type="submit"
                 size="md"
                 variant="primary"
-                disabled={!input.trim()}
+                disabled={!input.trim() && attachments.length === 0}
                 aria-label="Send message"
                 className="h-11 px-4 shrink-0"
               >
@@ -885,8 +1233,137 @@ export default function ChatAssistantPage() {
               </Button>
             )}
           </div>
+
+          {/* Quick Action Toolbar (Attach, Mic, Web Search, Templates) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+            <div className="flex items-center gap-1.5">
+              {/* Attach File Button */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach documents or images"
+                className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white transition-colors"
+              >
+                <Paperclip className="h-3.5 w-3.5 text-slate-400" />
+                <span className="text-[11px] hidden sm:inline">Attach</span>
+              </button>
+
+              {/* Live Mic Voice Dictation Button */}
+              <button
+                type="button"
+                onClick={toggleListening}
+                title={isListening ? 'Stop live voice dictation' : 'Speak your prompt with live voice recognition'}
+                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  isListening
+                    ? 'border-red-500/60 bg-red-900/40 text-red-300 shadow-md shadow-red-500/20'
+                    : 'border-slate-800 bg-slate-900/80 text-slate-300 hover:border-slate-700 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {isListening ? (
+                  <MicOff className="h-3.5 w-3.5 animate-pulse text-red-400" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span className="hidden sm:inline">{isListening ? 'Listening...' : 'Voice Dictate'}</span>
+              </button>
+
+              {/* Web Search Grounding Toggle */}
+              <button
+                type="button"
+                onClick={() => setWebSearch(!webSearch)}
+                title="Ground responses with real-time web search"
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  webSearch
+                    ? 'border-blue-500/50 bg-blue-600/20 text-blue-300 shadow-sm'
+                    : 'border-slate-800 bg-slate-900/80 text-slate-400 hover:border-slate-700 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <Globe className={`h-3.5 w-3.5 ${webSearch ? 'text-blue-400' : 'text-slate-500'}`} />
+                <span>Web Search</span>
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    webSearch ? 'bg-blue-400 shadow-[0_0_6px_#38bdf8]' : 'bg-slate-600'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Prompt Templates Library Button */}
+            <button
+              type="button"
+              onClick={() => setTemplateModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[11px] text-amber-300 hover:border-amber-500/40 hover:bg-slate-800 transition-colors"
+            >
+              <Lightbulb className="h-3.5 w-3.5 text-amber-400" />
+              <span>Prompt Templates</span>
+            </button>
+          </div>
         </form>
       </div>
+
+      {/* Prompt Templates Library Modal */}
+      {templateModalOpen && (
+        <Modal
+          isOpen={templateModalOpen}
+          onClose={() => setTemplateModalOpen(false)}
+          title="Executive AI Prompt Templates"
+          description="Select a pre-engineered prompt to accelerate strategic planning, copy generation, and technical reviews."
+        >
+          <div className="space-y-4 max-h-[70vh] flex flex-col">
+            {/* Category Pills */}
+            <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3">
+              {['All', 'Strategy', 'Marketing', 'Coding', 'Sales', 'Risk'].map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    selectedCategory === cat
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-900 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+
+            {/* Templates List */}
+            <div className="flex-1 overflow-y-auto space-y-3 pr-1">
+              {PROMPT_TEMPLATES.filter(
+                (t) => selectedCategory === 'All' || t.category === selectedCategory
+              ).map((t) => (
+                <div
+                  key={t.id}
+                  className="rounded-xl border border-slate-800 bg-slate-950 p-3.5 space-y-2 hover:border-slate-700 transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-semibold text-white">{t.title}</h4>
+                    <span className="rounded bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-400 border border-blue-500/20">
+                      {t.category}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">{t.description}</p>
+                  <div className="pt-2 flex items-center justify-end">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="text-xs py-1 h-7"
+                      onClick={() => {
+                        setInput(t.prompt);
+                        setTemplateModalOpen(false);
+                        textareaRef.current?.focus();
+                      }}
+                    >
+                      Use Template
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {/* Reset Thread Confirmation Modal */}
       {confirmClearModal && (

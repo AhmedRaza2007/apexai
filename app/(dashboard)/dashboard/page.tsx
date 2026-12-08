@@ -15,6 +15,10 @@ import {
   ArrowRight,
   Database,
   HardDrive,
+  Video,
+  Mic,
+  BookOpen,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -94,6 +98,37 @@ export default function DashboardOverviewPage() {
 
     loadMetrics();
   }, []);
+
+  const frontierStudios = [
+    {
+      title: 'Executive Report Architect',
+      description: 'Synthesize multi-section board-level reports with financial matrices, risk governance, and PDF export.',
+      href: '/reports',
+      icon: FileSpreadsheet,
+      badge: 'US Flagship',
+    },
+    {
+      title: 'Voice & Audio Studio',
+      description: 'Whisper meeting speech-to-text with action item extraction & American neural voice synthesis.',
+      href: '/audio',
+      icon: Mic,
+      badge: 'OpenAI Whisper',
+    },
+    {
+      title: 'AI Video Studio',
+      description: 'Text & image-to-video generation with AI prompt enhancer, style presets, and MP4 downloads.',
+      href: '/video',
+      icon: Video,
+      badge: 'Diffusion Studio',
+    },
+    {
+      title: 'Custom Knowledge Studio',
+      description: 'Ingest company documents and ground your chat assistant with semantic search and citations.',
+      href: '/knowledge',
+      icon: BookOpen,
+      badge: 'Semantic RAG',
+    },
+  ];
 
   const businessTools = [
     {
@@ -216,6 +251,53 @@ export default function DashboardOverviewPage() {
             </p>
           </CardContent>
         </Card>
+      </div>
+
+      {/* Frontier AI Studios Showcase */}
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-lg font-semibold text-white">Frontier AI Studios</h3>
+              <span className="rounded bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-400 border border-blue-500/20">
+                Flagship Powered
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">Boardroom intelligence, neural audio synthesis, video diffusion, and document RAG</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {frontierStudios.map((studio) => {
+            const Icon = studio.icon;
+            return (
+              <Link key={studio.href} href={studio.href} className="group block">
+                <Card className="h-full border-slate-800 bg-slate-900/60 transition-all duration-200 hover:border-blue-500/50 hover:bg-slate-900/90 hover:shadow-lg hover:shadow-blue-500/10">
+                  <div className="p-5 flex flex-col justify-between h-full">
+                    <div>
+                      <div className="flex items-center justify-between pb-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600/20 to-indigo-600/20 text-blue-400 border border-blue-500/30 group-hover:bg-blue-600 group-hover:text-white transition-all">
+                          <Icon className="h-5 w-5" />
+                        </div>
+                        <Badge variant="info" className="text-[10px] py-0 px-2">{studio.badge}</Badge>
+                      </div>
+                      <h4 className="mt-2 text-sm font-semibold text-white group-hover:text-blue-400 transition-colors">
+                        {studio.title}
+                      </h4>
+                      <p className="mt-1.5 text-xs text-slate-400 leading-relaxed line-clamp-2">
+                        {studio.description}
+                      </p>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-slate-800/60 flex items-center gap-1.5 text-xs font-medium text-blue-400">
+                      <span>Enter Studio</span>
+                      <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-1 transition-transform" />
+                    </div>
+                  </div>
+                </Card>
+              </Link>
+            );
+          })}
+        </div>
       </div>
 
       {/* AI Business Tools Grid */}

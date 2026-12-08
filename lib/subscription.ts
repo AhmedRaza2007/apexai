@@ -28,23 +28,22 @@ export interface PlanDefinition {
 export const SUBSCRIPTION_PLANS: Record<SubscriptionTier, PlanDefinition> = {
   free: {
     id: 'free',
-    name: 'Free',
-    tagline: 'Core intelligence for casual exploration.',
+    name: 'Free (Unlimited Access)',
+    tagline: 'Core intelligence with unlimited conversations.',
     priceMonthly: 0,
     priceYearly: 0,
-    dailyMessageLimit: 15,
-    videoCreditsMonthly: 0,
-    audioMinutesMonthly: 0,
-    allowedModelTiers: ['free'],
+    dailyMessageLimit: 999999999, // Unlimited conversation limit
+    videoCreditsMonthly: 250,
+    audioMinutesMonthly: 150,
+    allowedModelTiers: ['free', 'pro', 'business'],
     features: [
-      { text: '15 AI messages per day', included: true },
-      { text: 'Google Gemini 1.5 Flash & OpenRouter Free models', included: true },
+      { text: 'Unlimited AI messages & conversations', included: true, highlight: true },
+      { text: 'All AI models included (Claude 3.5 Sonnet, GPT-4o, Gemini)', included: true },
       { text: 'ApexAI Autonomous Native Engine', included: true },
-      { text: 'Standard Business Tools (Email, Social, Copy)', included: true },
-      { text: 'Local conversation history', included: true },
-      { text: 'Executive Report Architect', included: false },
-      { text: 'AI Video Studio & Credits', included: false },
-      { text: 'Voice Synthesis & Whisper Audio Transcriber', included: false },
+      { text: 'Standard & Advanced Business Tools', included: true },
+      { text: 'Executive Report Architect (/reports)', included: true },
+      { text: '250 Video Studio Credits / month', included: true },
+      { text: '150 Minutes Whisper Audio & Voice Synthesis', included: true },
     ],
   },
   pro: {
@@ -53,21 +52,21 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionTier, PlanDefinition> = {
     tagline: 'Built for founders, executives, and power operators.',
     priceMonthly: 29,
     priceYearly: 290, // ~16% discount
-    dailyMessageLimit: 300,
-    videoCreditsMonthly: 60,
-    audioMinutesMonthly: 50,
-    allowedModelTiers: ['free', 'pro'],
+    dailyMessageLimit: 999999999, // Unlimited
+    videoCreditsMonthly: 1000,
+    audioMinutesMonthly: 500,
+    allowedModelTiers: ['free', 'pro', 'business'],
     popular: true,
-    badge: 'Most Popular',
+    badge: 'Unlimited Power',
     features: [
-      { text: '300 AI messages per day', included: true, highlight: true },
+      { text: 'Unlimited AI messages & conversations', included: true, highlight: true },
       { text: 'Claude 3.5 Sonnet, GPT-4o & Gemini 1.5 Pro', included: true, highlight: true },
       { text: 'Full Executive Report Architect (/reports)', included: true, highlight: true },
-      { text: '60 Video Studio Credits / month (720p HD)', included: true },
-      { text: '50 Minutes Audio Transcription & Voice Synthesis', included: true },
+      { text: '1,000 Video Studio Credits / month (1080p HD)', included: true },
+      { text: '500 Minutes Audio Transcription & Voice Synthesis', included: true },
       { text: 'Custom AI Knowledge Studio & Document RAG', included: true },
       { text: 'Priority low-latency inference routing', included: true },
-      { text: 'Dedicated team workspace', included: false },
+      { text: 'Dedicated team workspace', included: true },
     ],
   },
   business: {
@@ -76,16 +75,16 @@ export const SUBSCRIPTION_PLANS: Record<SubscriptionTier, PlanDefinition> = {
     tagline: 'Maximum bandwidth, shared workspaces, and priority AI clusters.',
     priceMonthly: 79,
     priceYearly: 790,
-    dailyMessageLimit: 9999, // effectively unlimited
-    videoCreditsMonthly: 200,
-    audioMinutesMonthly: 250,
+    dailyMessageLimit: 999999999, // Unlimited
+    videoCreditsMonthly: 5000,
+    audioMinutesMonthly: 2500,
     allowedModelTiers: ['free', 'pro', 'business'],
     badge: 'Enterprise Grade',
     features: [
-      { text: 'Unlimited daily AI messages', included: true, highlight: true },
+      { text: 'Unlimited daily AI messages & conversations', included: true, highlight: true },
       { text: 'All US AI models with dedicated concurrency cluster', included: true },
-      { text: '200 Video Studio Credits / month (1080p Full HD)', included: true, highlight: true },
-      { text: '250 Minutes Whisper Audio & Neural Voice Synthesis', included: true, highlight: true },
+      { text: '5,000 Video Studio Credits / month (4K/1080p Full HD)', included: true, highlight: true },
+      { text: '2,500 Minutes Whisper Audio & Neural Voice Synthesis', included: true, highlight: true },
       { text: 'Unlimited Document Knowledge Studio & Embeddings', included: true },
       { text: 'Team workspaces and shared prompt library', included: true },
       { text: 'Automations & custom workflow webhooks', included: true },
@@ -139,8 +138,14 @@ export function getClientSubscription(): UserSubscriptionState {
       if (parsed.lastUsageDate !== today) {
         parsed.dailyMessagesUsed = 0;
         parsed.lastUsageDate = today;
-        localStorage.setItem(STORAGE_KEY_SUBSCRIPTION, JSON.stringify(parsed));
       }
+      if (!parsed.videoCreditsBalance || parsed.videoCreditsBalance < 50) {
+        parsed.videoCreditsBalance = 250;
+      }
+      if (!parsed.audioMinutesBalance || parsed.audioMinutesBalance < 30) {
+        parsed.audioMinutesBalance = 150;
+      }
+      localStorage.setItem(STORAGE_KEY_SUBSCRIPTION, JSON.stringify(parsed));
       return parsed;
     }
   } catch (e) {
@@ -177,15 +182,14 @@ export function createDefaultSubscription(userId: string): UserSubscriptionState
     paymentProvider: 'sandbox',
     dailyMessagesUsed: 0,
     lastUsageDate: now.toISOString().slice(0, 10),
-    videoCreditsBalance: 0,
-    audioMinutesBalance: 0,
+    videoCreditsBalance: 250,
+    audioMinutesBalance: 150,
   };
 }
 
-// Client helper: increment message count and check if limit reached
+// Client helper: increment message count and check if limit reached (Unlimited Messages)
 export function checkAndIncrementDailyUsage(): { allowed: boolean; remaining: number; limit: number } {
   const sub = getClientSubscription();
-  const plan = SUBSCRIPTION_PLANS[sub.tier];
   const today = new Date().toISOString().slice(0, 10);
 
   if (sub.lastUsageDate !== today) {
@@ -193,21 +197,14 @@ export function checkAndIncrementDailyUsage(): { allowed: boolean; remaining: nu
     sub.lastUsageDate = today;
   }
 
-  if (sub.dailyMessagesUsed >= plan.dailyMessageLimit) {
-    return {
-      allowed: false,
-      remaining: 0,
-      limit: plan.dailyMessageLimit,
-    };
-  }
-
+  // Conversation limit is permanently unlimited
   sub.dailyMessagesUsed += 1;
   saveClientSubscription(sub);
 
   return {
     allowed: true,
-    remaining: Math.max(0, plan.dailyMessageLimit - sub.dailyMessagesUsed),
-    limit: plan.dailyMessageLimit,
+    remaining: 999999,
+    limit: 999999,
   };
 }
 

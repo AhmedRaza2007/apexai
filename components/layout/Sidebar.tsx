@@ -25,11 +25,12 @@ import {
   CreditCard,
   Crown,
   Volume2,
+  Users,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { logoutLocalUser } from '@/lib/auth';
-import { getClientSubscription, SUBSCRIPTION_PLANS } from '@/lib/subscription';
+import { createDefaultSubscription, getClientSubscription, SUBSCRIPTION_PLANS } from '@/lib/subscription';
 
 interface SidebarProps {
   userEmail?: string;
@@ -41,7 +42,7 @@ interface SidebarProps {
 export function Sidebar({ userEmail, userName, isOpen = true, onClose }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const [sub, setSub] = useState(getClientSubscription());
+  const [sub, setSub] = useState(() => createDefaultSubscription('guest'));
 
   useEffect(() => {
     setSub(getClientSubscription());
@@ -84,6 +85,7 @@ export function Sidebar({ userEmail, userName, isOpen = true, onClose }: Sidebar
     { name: 'Saved Library', href: '/library', icon: Bookmark },
     { name: 'Model Training Studio', href: '/train', icon: Cpu, badge: 'Native API' },
     { name: 'Automations', href: '/automations', icon: Zap, badge: 'Safeguarded' },
+    { name: 'Team Workspace', href: '/workspace', icon: Users, badge: 'Team' },
     { name: 'Subscription & Usage', href: '/subscription', icon: CreditCard },
     { name: 'Pricing Plans', href: '/pricing', icon: Crown },
   ];
@@ -260,9 +262,9 @@ export function Sidebar({ userEmail, userName, isOpen = true, onClose }: Sidebar
             <div className="flex items-center gap-2">
               <Crown className="h-4 w-4 text-amber-400" />
               <div>
-                <p className="font-semibold text-white leading-tight">{plan.name} Tier</p>
-                <p className="text-[10px] text-slate-400">
-                  {sub.tier === 'free' ? 'Upgrade to Pro' : `${sub.videoCreditsBalance} Video Credits`}
+                <p className="font-semibold text-white leading-tight">{plan.name}</p>
+                <p className="text-[10px] text-emerald-400 font-medium">
+                  {sub.tier === 'free' ? '∞ Unlimited Messages' : `∞ Messages • ${sub.videoCreditsBalance} Credits`}
                 </p>
               </div>
             </div>

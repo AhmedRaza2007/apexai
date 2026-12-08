@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Menu, Plus, Key, Database } from 'lucide-react';
+import { Menu, Plus, Key, Database, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface NavbarProps {
@@ -33,6 +33,22 @@ export function Navbar({
           <h1 className="text-base font-semibold text-white tracking-tight">{title}</h1>
         </div>
       </div>
+
+      {/* Center: Command Palette Trigger */}
+      <button
+        onClick={() => {
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true })
+          );
+        }}
+        className="hidden md:flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/60 px-3.5 py-1.5 text-xs text-slate-400 hover:border-slate-700 hover:text-slate-200 transition-colors shadow-sm"
+      >
+        <Search className="h-3.5 w-3.5 text-slate-500" />
+        <span>Search commands, studios & tools...</span>
+        <kbd className="rounded bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 border border-slate-700">
+          Ctrl K
+        </kbd>
+      </button>
 
       {/* Right: Status Indicators & Quick Actions */}
       <div className="flex items-center gap-3">

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { Navbar } from '@/components/layout/Navbar';
+import { CommandPalette } from '@/components/ui/CommandPalette';
 import { createClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { getCurrentUser } from '@/lib/auth';
 
@@ -73,6 +74,9 @@ export default function DashboardLayout({
         userEmail={userEmail}
         userName={userName}
       />
+
+      {/* Global Command Palette (Ctrl+K) */}
+      <CommandPalette />
 
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col overflow-hidden min-w-0">

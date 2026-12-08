@@ -8,22 +8,36 @@
 
 ### 1. Conversational Chat & Intent Detection
 - **Intent-Aware Chat**: Simple greetings ("Hi", "Hello") receive warm, natural replies ("Hello! How can I help you today?"). Technical questions ("What is JavaScript?") return clear explanations with code examples. Business requests ("Build a business strategy") produce structured strategic roadmaps.
-- **Contextual Memory**: Follow-ups ("tell me more", "can you give an example?") naturally reference previous turns in the conversation.
-- **Pro Developer Tooling**: Markdown rendering with syntax highlighting, fenced code blocks, table rendering, prompt editing, response regeneration, copy-to-clipboard, and live **Stop Generation** via `AbortController`.
+- **Live Voice Dictation & Text-to-Speech**: Click the microphone icon to speak prompts hands-free, or click **Listen** on any assistant reply for spoken audio playback.
+- **File & Document Attachments**: Attach `.txt`, `.md`, `.csv`, `.pdf`, `.docx`, or image files directly in chat for document-grounded analysis.
+- **Live Web Search Grounding**: Toggle **Web Search** in chat to fetch real-time web context and cite sources.
+- **Executive Prompt Templates & Export**: Browse categorized strategic/marketing/coding prompt templates, search past threads, and export full threads to Markdown.
+- **Global Command Palette (`Ctrl + K`)**: Instant keyboard spotlight launcher across all studios, tools, and workspace settings.
 - **Zero Thread-Lockup**: Throttled stream rendering (40ms buffer) and layout-safe instant scrolling prevent Chrome compositor freezing.
 
 ### 2. Provider-Based Multi-Model Architecture
 Select from actual frontier and open-source models with transparent provider badges:
+- **Anthropic (US Flagship)**: Claude 3.5 Sonnet (`claude-3-5-sonnet-20241022`) via `ANTHROPIC_API_KEY`.
 - **Google Gemini**: Gemini 1.5 Flash (1M context), Gemini 1.5 Pro (2M context), and Gemini 2.0 Flash (`GEMINI_API_KEY`).
 - **OpenRouter Free Models**: Meta Llama 3.3 70B, Gemini 2.0 Flash Exp, Mistral 7B Instruct, and Qwen 2.5 Coder 32B (`OPENROUTER_API_KEY`).
 - **OpenAI**: GPT-4o Mini and GPT-4o Omni (`OPENAI_API_KEY`).
 - **ApexAI Native Engine**: 100% offline, zero-cost fallback with zero external dependencies.
 
-### 3. Subscription & Payment System
-Three structured tiers designed for sustainable monetization:
-- **FREE**: 15 daily AI messages, free models (Gemini Flash, OpenRouter Free, Native), standard business tools.
-- **PRO ($19/mo or $190/yr)**: 250 daily AI messages, flagship models (GPT-4o, Gemini 1.5 Pro), 50 Video Generation Credits/mo, AI Video Studio, Custom Knowledge RAG.
-- **BUSINESS ($49/mo or $490/yr)**: Unlimited AI messages, team workspace, 200 Video Generation Credits/mo, 1080p video rendering, unlimited document RAG, priority routing.
+### 3. Executive Report Architect (`/reports`)
+- **Board-Level Strategic Dossiers**: Multi-section synthesis covering Executive Summaries, Problem Statements, Financial Forecast Matrices, Competitive Moats, Roadmap Milestones, and Risk Governance.
+- **Export Formats**: One-click Print/PDF styling and direct Markdown file download.
+- **Tone & Length Customization**: Conservative Board-Level, Balanced Strategic, or High-Growth Venture styles with Compact, Standard, or Comprehensive depths.
+
+### 4. Voice & Audio Intelligence Studio (`/audio`)
+- **Speech-to-Text Meeting Transcription**: Powered by OpenAI Whisper (`whisper-1`) with automated Executive Action-Item and Decision extraction.
+- **Live Microphone Dictation**: In-browser Web Audio API recording for real-time meeting transcription.
+- **Neural Voice Synthesis (TTS)**: Text-to-speech with natural American vocal models (Alloy, Echo, Fable, Onyx, Nova, Shimmer) and direct MP3 audio export.
+
+### 5. Subscription, Team Workspace (`/workspace`) & Payment System
+Three structured tiers with **Unlimited AI Conversations** across all plans:
+- **FREE (Unlimited Access)**: Unlimited AI messages & conversations, access to all models, Executive Reports, 250 Video Credits/mo, and 150 Audio Minutes/mo.
+- **PRO ($29/mo or $290/yr)**: Unlimited AI messages, 1,000 Video Credits/mo (1080p HD), 500 Audio Minutes/mo, priority inference routing, and team workspace access.
+- **BUSINESS ($79/mo or $790/yr)**: Unlimited AI messages, 5,000 Video Credits/mo, 2,500 Audio Minutes/mo, team workspace seat & role management (`/workspace`), and dedicated SLA support.
 - **Global Merchant Compliance**: Built with a multi-gateway abstraction:
   - **Lemon Squeezy** (Merchant of Record supporting Pakistan, UAE, US, UK, EU, and 135+ countries).
   - **Stripe** (For businesses with registered international entities).

@@ -4,6 +4,7 @@ import { SYSTEM_PROMPTS } from '@/lib/ai/prompts';
 import { createClient } from '@/lib/supabase/server';
 import { checkRateLimit, sanitizeText } from '@/lib/security';
 import { dispatchStreamInference, getModelDescriptor } from '@/lib/ai/providers';
+import { searchWebIntelligence } from '@/lib/ai/web-search';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid request: Request body must be valid JSON.' }, { status: 400 });
     }
 
-    const { messages, conversationId, model, knowledgeContext } = body;
+    const { messages, conversationId, model, knowledgeContext, webSearch, attachments } = body;
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json(
@@ -107,6 +108,35 @@ export async function POST(req: NextRequest) {
     let systemPrompt = SYSTEM_PROMPTS.chat;
     if (knowledgeContext && typeof knowledgeContext === 'string' && knowledgeContext.trim()) {
       systemPrompt += `\n\n### Attached Knowledge Base Context:\n${knowledgeContext.slice(0, 8000)}\n\nPlease ground your response in the provided knowledge base context where relevant. Cite specific references where appropriate.`;
+    }
+
+    // Attach user uploaded files or images
+    if (Array.isArray(attachments) && attachments.length > 0) {
+      let attachmentText = '\n\n### User Attached Files & Documents:\n';
+      for (const att of attachments) {
+        if (!att || typeof att !== 'object') continue;
+        const name = sanitizeText(att.name || 'document', 80);
+        const type = sanitizeText(att.type || 'file', 40);
+        if (att.isImage) {
+          attachmentText += `\n- **Image File**: ${name} (${type}, ${Math.round((Number(att.size) || 0) / 1024)} KB) — Image metadata attached by user.\n`;
+        } else {
+          const dataSnippet = sanitizeText(att.content || att.extractedText || att.data || '', 10000);
+          attachmentText += `\n- **File**: ${name} (${type})\n**Extracted Content / Data**:\n${dataSnippet}\n`;
+        }
+      }
+      systemPrompt += `${attachmentText}\n\nPlease inspect the attached documents/files thoroughly and answer the user's instructions based on this content.`;
+    }
+
+    // Live Web Search Grounding (Real-Time DuckDuckGo Intelligence)
+    if (webSearch && lastUserMessage?.content) {
+      try {
+        const { summary } = await searchWebIntelligence(lastUserMessage.content);
+        if (summary) {
+          systemPrompt += `\n\n### Live Web Search Grounding (Real-Time Search Results):\n${summary}\n\nPlease use the above real-time web search findings to answer accurately. Explicitly cite the provided source URLs and titles where applicable.`;
+        }
+      } catch (err) {
+        console.warn('Web search grounding error:', err);
+      }
     }
 
     // 4. Multi-Provider Streaming Inference Dispatch

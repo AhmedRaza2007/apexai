@@ -90,7 +90,7 @@ function SubscriptionDashboardContent() {
       const updated = {
         ...sub,
         tier: 'free' as const,
-        videoCreditsBalance: 0,
+        videoCreditsBalance: Math.max(sub.videoCreditsBalance, 250),
       };
       saveClientSubscription(updated);
       setSub(updated);
@@ -121,7 +121,7 @@ function SubscriptionDashboardContent() {
         ...sub,
         tier: 'free' as SubscriptionTier,
         cancelAtPeriodEnd: false,
-        videoCreditsBalance: 0,
+        videoCreditsBalance: Math.max(sub.videoCreditsBalance, 250),
       };
       saveClientSubscription(updated);
       setSub(updated);
@@ -246,7 +246,7 @@ function SubscriptionDashboardContent() {
             </CardTitle>
             <CardDescription className="text-xs">
               {sub.tier === 'free'
-                ? 'Upgrade to Pro to unlock video studio'
+                ? 'Complimentary studio credits active'
                 : `${plan.videoCreditsMonthly} monthly allowance`}
             </CardDescription>
           </CardHeader>
