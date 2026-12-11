@@ -1,30 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  getOpenAIClient,
-  getDefaultModel,
-  isOpenAIConfigured,
-  formatAIError,
-} from '@/lib/ai/client';
+import { formatAIError } from '@/lib/ai/client';
 import { buildToolPrompt, SYSTEM_PROMPTS, ToolType } from '@/lib/ai/prompts';
 import { createClient } from '@/lib/supabase/server';
 import { checkRateLimit, sanitizeText } from '@/lib/security';
-import { runNativeInference } from '@/lib/ai/native-engine';
+import {
+  dispatchInferenceOnce,
+  estimateTokenCount,
+  getRecommendedAvailableModelId,
+  isAnyExternalLLMConfigured,
+} from '@/lib/ai/providers';
+import { recordAuditLog } from '@/lib/audit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   return NextResponse.json({
-    configured: true,
-    model: getDefaultModel(),
-    status: 'ready',
-    isOpenAIConfigured: isOpenAIConfigured(),
+    configured: isAnyExternalLLMConfigured(),
+    model: getRecommendedAvailableModelId(),
+    status: isAnyExternalLLMConfigured() ? 'ready' : 'fallback_only',
   });
 }
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Rate Limiting Check
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'anonymous-client';
     const rateLimit = checkRateLimit(`tools-${ip}`, 45, 60000);
     if (!rateLimit.allowed) {
@@ -36,13 +35,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Validate Body
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
     }
 
-    const { toolType, inputData, title, saveToLibrary = false } = body;
+    const { toolType, inputData, title, saveToLibrary = false, model } = body;
 
     const validTools: ToolType[] = ['email', 'social', 'product', 'summarize', 'brainstorm'];
     if (!toolType || !validTools.includes(toolType as ToolType)) {
@@ -59,18 +57,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Specific validation for document summarizer
     if (toolType === 'summarize') {
       const text = inputData.textToSummarize;
       if (!text || typeof text !== 'string' || text.trim().length === 0) {
-        return NextResponse.json(
-          { error: 'Please provide document text to summarize.' },
-          { status: 400 }
-        );
+        return NextResponse.json({ error: 'Please provide document text to summarize.' }, { status: 400 });
       }
       if (text.length > 50000) {
         return NextResponse.json(
-          { error: 'Input text exceeds maximum document size (50,000 characters). Please provide a shorter excerpt.' },
+          { error: 'Input text exceeds maximum document size (50,000 characters).' },
           { status: 400 }
         );
       }
@@ -78,50 +72,26 @@ export async function POST(req: NextRequest) {
 
     const systemPrompt = SYSTEM_PROMPTS[toolType as ToolType] || SYSTEM_PROMPTS.chat;
     const userPrompt = buildToolPrompt(toolType as ToolType, inputData);
+    const requestedModel = typeof model === 'string' && model ? model : getRecommendedAvailableModelId();
 
-    let generatedContent = '';
-    let modelUsed = 'ApexAI Native Enterprise Model';
+    const inference = await dispatchInferenceOnce(
+      [{ role: 'user', content: userPrompt }],
+      requestedModel,
+      systemPrompt,
+      req.signal
+    );
 
-    // 3. Try external OpenAI provider if configured
-    if (isOpenAIConfigured()) {
-      try {
-        const openai = getOpenAIClient();
-        const completion = await openai.chat.completions.create({
-          model: getDefaultModel(),
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.7,
-          max_tokens: 2500,
-        });
-
-        generatedContent = completion.choices[0]?.message?.content || '';
-        modelUsed = completion.model;
-      } catch (externalErr) {
-        console.warn('External API call failed, generating via Native Trained Engine:', externalErr);
-      }
-    }
-
-    // 4. Fallback to Native Trained Model if external API is unconfigured or failed
-    if (!generatedContent) {
-      generatedContent = await runNativeInference([
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ]);
-      modelUsed = 'ApexAI Native Model (Trained)';
-    }
-
-    // 5. Save to Supabase if authenticated
+    let userId = 'guest';
     let savedRecord = null;
-    if (saveToLibrary) {
-      try {
-        const supabase = await createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+    try {
+      const supabase = await createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-        if (user) {
+      if (user) {
+        userId = user.id;
+        if (saveToLibrary) {
           const cleanTitle = sanitizeText(title || `${toolType.toUpperCase()} Draft`, 120);
           const { data, error } = await supabase
             .from('saved_content')
@@ -130,25 +100,36 @@ export async function POST(req: NextRequest) {
               title: cleanTitle,
               tool_type: toolType,
               input_params: inputData,
-              generated_content: generatedContent,
+              generated_content: inference.text,
               tags: [toolType, 'ai-generated'],
             })
             .select()
             .single();
 
-          if (!error) {
-            savedRecord = data;
-          }
+          if (!error) savedRecord = data;
         }
-      } catch (saveErr) {
-        console.warn('Error saving to Supabase library:', saveErr);
       }
+    } catch {
+      // Guest/local mode
     }
+
+    await recordAuditLog({
+      userId,
+      action: 'tool_generation',
+      model: inference.modelUsed,
+      provider: inference.providerUsed,
+      status: inference.fallbackTriggered ? 'fallback' : 'success',
+      latencyMs: inference.latencyMs,
+      tokensEstimated: estimateTokenCount(userPrompt + inference.text),
+    });
 
     return NextResponse.json({
       success: true,
-      content: generatedContent,
-      modelUsed,
+      content: inference.text,
+      modelUsed: inference.modelUsed,
+      providerName: inference.providerName,
+      isRealLLM: inference.isRealLLM,
+      fallbackTriggered: inference.fallbackTriggered,
       savedRecord,
     });
   } catch (error: unknown) {

@@ -1,38 +1,45 @@
-import { NextResponse } from 'next/server';
-import { isAIConfigured, isOpenAIConfigured, getDefaultModel, getActiveProvider } from '@/lib/ai/client';
+import { NextRequest, NextResponse } from 'next/server';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
-import { getTuningConfig, getTrainingDataset } from '@/lib/ai/native-engine';
-import { getProviderStatus, SUPPORTED_MODELS } from '@/lib/ai/providers';
+import { getBehavioralConfig } from '@/lib/ai/behavioral-config';
+import {
+  checkProvidersHealth,
+  getProviderStatus,
+  getRecommendedAvailableModelId,
+  isAnyExternalLLMConfigured,
+  SUPPORTED_MODELS,
+} from '@/lib/ai/providers';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-  const provider = getActiveProvider();
-  const tuning = getTuningConfig();
-  const dataset = getTrainingDataset();
-  const dbReady = isSupabaseConfigured();
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const runHealthProbe = searchParams.get('check') === 'health';
+
   const providersStatus = getProviderStatus();
+  const anyLLM = isAnyExternalLLMConfigured();
+  const cfg = getBehavioralConfig();
+  const dbReady = isSupabaseConfigured();
+
+  const health = runHealthProbe ? await checkProvidersHealth() : undefined;
 
   return NextResponse.json({
     ai: {
-      configured: true,
-      provider: provider === 'openai' ? 'OpenAI Official API' : provider === 'custom-free' ? 'Custom Provider' : 'Native Trained Model',
-      model: getDefaultModel(),
-      isOpenAIConfigured: isOpenAIConfigured(),
+      configured: anyLLM,
+      mode: anyLLM ? 'external-llm-active' : 'rule-based-fallback-only',
+      recommendedModel: getRecommendedAvailableModelId(),
       providers: providersStatus,
       supportedModels: SUPPORTED_MODELS,
-      training: {
-        modelName: tuning.modelName,
-        version: tuning.version,
-        alignmentScore: tuning.alignmentScore,
-        epochsCompleted: tuning.epochsCompleted,
-        trainedExamplesCount: dataset.length,
+      health,
+      behavioralConfig: {
+        activeVersion: cfg.activeVersion,
+        rulesCount: cfg.customRules.length,
+        examplesCount: cfg.examples.length,
       },
     },
     database: {
       configured: dbReady,
-      type: dbReady ? 'Supabase PostgreSQL' : 'Autonomous Client Engine',
+      type: dbReady ? 'Supabase PostgreSQL (RLS Enabled)' : 'Local Client Scoped Mode',
     },
     timestamp: new Date().toISOString(),
   });

@@ -1,6 +1,19 @@
 import OpenAI from 'openai';
 
-const ALLOWED_MODELS = ['gpt-4o-mini', 'gpt-4o', 'gpt-4-turbo', 'gpt-3.5-turbo', 'apexai-native-v2'];
+const ALLOWED_MODELS = [
+  'gpt-4o-mini',
+  'gpt-4o',
+  'gpt-4-turbo',
+  'gpt-3.5-turbo',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'claude-3-5-sonnet-20241022',
+  'claude-3-5-haiku-20241022',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'apexai-native-v2',
+];
 
 export function isOpenAIConfigured(): boolean {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
@@ -11,14 +24,21 @@ export function isOpenAIConfigured(): boolean {
 }
 
 export function isAIConfigured(): boolean {
-  // Always true because the Native Trained Enterprise Model is built directly into the server
-  return true;
+  return Boolean(
+    isOpenAIConfigured() ||
+      (process.env.GEMINI_API_KEY?.trim() && !process.env.GEMINI_API_KEY.includes('your-gemini')) ||
+      (process.env.GROQ_API_KEY?.trim() && !process.env.GROQ_API_KEY.includes('your-groq')) ||
+      (process.env.ANTHROPIC_API_KEY?.trim() && !process.env.ANTHROPIC_API_KEY.includes('your-anthropic')) ||
+      (process.env.OPENROUTER_API_KEY?.trim() && !process.env.OPENROUTER_API_KEY.includes('your-openrouter')) ||
+      Boolean(process.env.OLLAMA_BASE_URL?.trim() || process.env.OLLAMA_ENABLED === 'true')
+  );
 }
 
 export function getActiveProvider(): 'openai' | 'custom-free' | 'native-trained' {
   if (isOpenAIConfigured()) {
     return process.env.OPENAI_BASE_URL ? 'custom-free' : 'openai';
   }
+  if (isAIConfigured()) return 'custom-free';
   return 'native-trained';
 }
 

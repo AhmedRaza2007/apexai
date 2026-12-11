@@ -1,485 +1,745 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import {
   Cpu,
-  Sparkles,
   BookOpen,
   Plus,
   Trash2,
   CheckCircle2,
-  Layers,
-  Activity,
-  Flame,
-  ShieldCheck,
-  Send,
-  Loader2,
+  Edit2,
+  Download,
+  Upload,
+  Info,
   RefreshCw,
-  Code,
+  GitCompare,
+  History,
+  Save,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { MarkdownRenderer } from '@/components/ui/MarkdownRenderer';
-import { TrainingExample, ModelTuningConfig } from '@/lib/ai/native-engine';
-import { formatDate } from '@/lib/utils';
+import {
+  BehavioralConfigState,
+  BehavioralExample,
+  ExampleCategory,
+  RealEvaluationMetrics,
+} from '@/lib/ai/behavioral-config';
+import { SUPPORTED_MODELS } from '@/lib/ai/providers';
+
+interface ComparisonSlot {
+  slot: 'A' | 'B';
+  requestedModel: string;
+  text: string;
+  fallbackTriggered: boolean;
+  fallbackReason?: string;
+  metrics: RealEvaluationMetrics;
+}
 
 export default function ModelTrainingStudioPage() {
-  const [config, setConfig] = useState<ModelTuningConfig | null>(null);
-  const [dataset, setDataset] = useState<TrainingExample[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [config, setConfig] = useState<BehavioralConfigState | null>(null);
+  const [fineTuningAvailable, setFineTuningAvailable] = useState(false);
+  const [fineTuningNote, setFineTuningNote] = useState('');
+  const [activeTab, setActiveTab] = useState<'rules' | 'examples' | 'playground' | 'versions'>('rules');
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  // Training form states
-  const [category, setCategory] = useState<TrainingExample['category']>('general');
-  const [promptInput, setPromptInput] = useState('');
-  const [completionInput, setCompletionInput] = useState('');
+  // Instructions & Rules state
+  const [instructionsInput, setInstructionsInput] = useState('');
   const [ruleInput, setRuleInput] = useState('');
-  const [isTraining, setIsTraining] = useState(false);
-  const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
-  // Playground test states
-  const [testPrompt, setTestPrompt] = useState('How can we reduce churn for enterprise SaaS clients?');
-  const [testResponse, setTestResponse] = useState('');
-  const [isTesting, setIsTesting] = useState(false);
+  // Examples state
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [exCategory, setExCategory] = useState<ExampleCategory>('general');
+  const [exPrompt, setExPrompt] = useState('');
+  const [exCompletion, setExCompletion] = useState('');
 
-  const fetchTrainingData = async () => {
+  // Playground comparison state
+  const [playPrompt, setPlayPrompt] = useState('How can a SaaS startup reduce enterprise churn? Explain concisely.');
+  const [modelA, setModelA] = useState('gemini-2.0-flash');
+  const [modelB, setModelB] = useState('llama-3.3-70b-versatile');
+  const [comparisons, setComparisons] = useState<ComparisonSlot[]>([]);
+  const [isComparing, setIsComparing] = useState(false);
+
+  const showBanner = (type: 'success' | 'error', text: string) => {
+    setStatusBanner({ type, text });
+    setTimeout(() => setStatusBanner(null), 4500);
+  };
+
+  const fetchConfig = useCallback(async () => {
     try {
       const res = await fetch('/api/ai/train');
       if (res.ok) {
         const data = await res.json();
-        setConfig({
-          modelName: data.model,
-          version: data.version,
-          alignmentScore: data.alignmentScore,
-          epochsCompleted: data.epochsCompleted,
-          temperature: 0.7,
-          customRules: data.customRules || [],
-        });
-        setDataset(data.dataset || []);
+        setConfig(data.config);
+        setInstructionsInput(data.config?.systemInstructions || '');
+        setFineTuningAvailable(Boolean(data.fineTuningAvailable));
+        setFineTuningNote(data.fineTuningNote || '');
       }
     } catch (e) {
-      console.warn('Failed to load training info:', e);
-    } finally {
-      setIsLoading(false);
+      console.warn('Failed to load behavioral config:', e);
     }
-  };
-
-  useEffect(() => {
-    fetchTrainingData();
   }, []);
 
-  const handleTrainExample = async (e: React.FormEvent) => {
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchConfig();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [fetchConfig]);
+
+  const handleSaveInstructions = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!promptInput.trim() || !completionInput.trim()) return;
-
-    setIsTraining(true);
-    setSuccessBanner(null);
-
+    if (!instructionsInput.trim()) return;
+    setIsSaving(true);
     try {
       const res = await fetch('/api/ai/train', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'example',
-          category,
-          prompt: promptInput.trim(),
-          completion: completionInput.trim(),
-        }),
+        body: JSON.stringify({ type: 'instructions', systemInstructions: instructionsInput }),
       });
-
       const data = await res.json();
-      if (res.ok && data.success) {
-        setSuccessBanner('Epoch completed: New training example aligned with model weights!');
-        setPromptInput('');
-        setCompletionInput('');
-        await fetchTrainingData();
-        setTimeout(() => setSuccessBanner(null), 4000);
-      }
+      if (!res.ok) throw new Error(data.error || 'Failed to update instructions');
+      setConfig(data.config);
+      showBanner('success', `Saved System Instructions (v${data.config.activeVersion}).`);
     } catch (err) {
-      console.error('Training failed:', err);
+      showBanner('error', (err as Error).message);
     } finally {
-      setIsTraining(false);
+      setIsSaving(false);
     }
   };
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ruleInput.trim()) return;
+    setIsSaving(true);
+    try {
+      const res = await fetch('/api/ai/train', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'rule', rule: ruleInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setConfig(data.config);
+      setRuleInput('');
+      showBanner('success', 'Behavioral rule added to runtime prompt pipeline.');
+    } catch (err) {
+      showBanner('error', (err as Error).message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
-    setIsTraining(true);
+  const handleDeleteRule = async (idx: number) => {
+    try {
+      const res = await fetch(`/api/ai/train?ruleIndex=${idx}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) setConfig(data.config);
+    } catch {}
+  };
+
+  const handleSaveExample = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!exPrompt.trim() || !exCompletion.trim()) return;
+    setIsSaving(true);
     try {
       const res = await fetch('/api/ai/train', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          type: 'rule',
-          rule: ruleInput.trim(),
+          type: editingId ? 'edit_example' : 'example',
+          id: editingId || undefined,
+          category: exCategory,
+          prompt: exPrompt,
+          completion: exCompletion,
         }),
       });
-
-      if (res.ok) {
-        setSuccessBanner('Heuristic rule added to active inference pipeline.');
-        setRuleInput('');
-        await fetchTrainingData();
-        setTimeout(() => setSuccessBanner(null), 4000);
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setConfig(data.config);
+      setEditingId(null);
+      setExPrompt('');
+      setExCompletion('');
+      showBanner('success', editingId ? 'Updated few-shot example.' : 'Added few-shot guidance example.');
     } catch (err) {
-      console.error('Rule error:', err);
+      showBanner('error', (err as Error).message);
     } finally {
-      setIsTraining(false);
+      setIsSaving(false);
     }
+  };
+
+  const startEditingExample = (ex: BehavioralExample) => {
+    setEditingId(ex.id);
+    setExCategory(ex.category);
+    setExPrompt(ex.prompt);
+    setExCompletion(ex.completion);
+    setActiveTab('examples');
   };
 
   const handleDeleteExample = async (id: string) => {
     try {
-      const res = await fetch(`/api/ai/train?id=${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        setDataset((prev) => prev.filter((item) => item.id !== id));
-      }
-    } catch (e) {
-      console.error('Delete error:', e);
-    }
+      const res = await fetch(`/api/ai/train?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok) setConfig(data.config);
+    } catch {}
   };
 
-  const handleTestInference = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!testPrompt.trim() || isTesting) return;
+  const handleExportJson = () => {
+    if (!config) return;
+    const blob = new Blob([JSON.stringify(config.examples, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `apexai-examples-v${config.activeVersion}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
-    setIsTesting(true);
-    setTestResponse('');
-
+  const handleImportDataset = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
     try {
-      const res = await fetch('/api/chat', {
+      const text = await file.text();
+      let items: Array<{ category?: string; prompt: string; completion: string }> = [];
+
+      if (file.name.endsWith('.jsonl')) {
+        for (const line of text.split('\n').filter(Boolean)) {
+          const parsed = JSON.parse(line);
+          if (Array.isArray(parsed.messages)) {
+            const u = parsed.messages.find((m: { role: string }) => m.role === 'user')?.content || '';
+            const a = parsed.messages.find((m: { role: string }) => m.role === 'assistant')?.content || '';
+            if (u && a) items.push({ category: 'general', prompt: u, completion: a });
+          }
+        }
+      } else {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) items = parsed;
+      }
+
+      const res = await fetch('/api/ai/train', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [{ role: 'user', content: testPrompt }],
-          model: 'apexai-native-v2',
-        }),
+        body: JSON.stringify({ type: 'import', items }),
       });
-
-      if (res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let fullText = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          fullText += decoder.decode(value, { stream: true });
-          setTestResponse(fullText);
-        }
-      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setConfig(data.config);
+      showBanner('success', `Imported ${data.importedCount} examples cleanly.`);
     } catch (err) {
-      setTestResponse('Model inference error. Please try again.');
+      showBanner('error', `Import failed: ${(err as Error).message}`);
     } finally {
-      setIsTesting(false);
+      e.target.value = '';
     }
   };
 
+  const handleCompareModels = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!playPrompt.trim() || isComparing) return;
+    setIsComparing(true);
+    setComparisons([]);
+    try {
+      const res = await fetch('/api/ai/train', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'compare', prompt: playPrompt, modelA, modelB }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setComparisons(data.comparisons || []);
+    } catch (err) {
+      showBanner('error', (err as Error).message);
+    } finally {
+      setIsComparing(false);
+    }
+  };
+
+  const handleRestoreVersion = async (version: number) => {
+    try {
+      const res = await fetch('/api/ai/train', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'restore', version }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setConfig(data.config);
+      setInstructionsInput(data.config.systemInstructions);
+      showBanner('success', `Restored behavioral configuration snapshot from v${version}.`);
+    } catch (err) {
+      showBanner('error', (err as Error).message);
+    }
+  };
+
+  const filteredExamples = (config?.examples || []).filter(
+    (ex) => categoryFilter === 'all' || ex.category === categoryFilter
+  );
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Studio Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-5">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-white">Model Training Studio</h1>
-            <Badge variant="success" className="flex items-center gap-1">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-bold tracking-tight text-white">
+              Behavioral &amp; Prompt Tuning Studio
+            </h1>
+            <Badge variant="info" className="flex items-center gap-1">
               <Cpu className="h-3 w-3" />
-              <span>Native API Engine</span>
+              <span>Behavioral Config v{config?.activeVersion || 1}</span>
             </Badge>
           </div>
-          <p className="mt-1 text-sm text-slate-400">
-            Train and fine-tune your custom ApexAI model with domain instructions, company guidelines, and executive frameworks without third-party API dependencies.
+          <p className="mt-1 text-xs text-slate-400">
+            Configure System Instructions, Behavioral Rules, Few-Shot Examples, and compare live model outputs side-by-side.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Link href="/knowledge">
+            <Button variant="outline" size="sm" leftIcon={<BookOpen className="h-3.5 w-3.5" />}>
+              Knowledge Base (RAG)
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* Honest Architecture Disclosure Banner */}
+      <div className="flex items-start gap-3 rounded-xl border border-blue-500/30 bg-blue-950/25 p-4 text-xs text-blue-200">
+        <Info className="h-5 w-5 shrink-0 text-blue-400 mt-0.5" />
+        <div className="space-y-1">
+          <p className="font-semibold text-white">
+            Behavioral Configuration vs. Neural Model Fine-Tuning
+          </p>
+          <p className="leading-relaxed text-slate-300">
+            Adding instructions, rules, and examples here applies <strong>Runtime Behavioral Configuration &amp; Few-Shot Guidance</strong>—it does not modify foundation model neural weights or simulate fake training epochs.{' '}
+            {fineTuningNote}
           </p>
         </div>
       </div>
 
-      {/* Metric Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {statusBanner && (
+        <div
+          className={`flex items-center gap-2 rounded-xl border p-3 text-xs ${
+            statusBanner.type === 'success'
+              ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+              : 'border-red-500/40 bg-red-950/30 text-red-200'
+          }`}
+        >
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{statusBanner.text}</span>
+        </div>
+      )}
+
+      {/* Honest Metrics Row */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="border-slate-800 bg-slate-900/60">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-400">Model Engine</CardTitle>
-            <Cpu className="h-4 w-4 text-blue-400" />
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs text-slate-400 font-medium">Active Version</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold text-white truncate">
-              {config?.modelName || 'ApexAI Native'}
+            <div className="text-2xl font-bold text-white">v{config?.activeVersion || 1}</div>
+            <p className="text-[11px] text-slate-500">{config?.versions.length || 1} saved snapshots</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-800 bg-slate-900/60">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs text-slate-400 font-medium">Behavioral Rules</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold text-white">{config?.customRules.length || 0}</div>
+            <p className="text-[11px] text-slate-500">Injected into system context</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-800 bg-slate-900/60">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs text-slate-400 font-medium">Few-Shot Examples</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold text-white">{config?.examples.length || 0}</div>
+            <p className="text-[11px] text-slate-500">Style &amp; structure guidance</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-800 bg-slate-900/60">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-xs text-slate-400 font-medium">Weight Fine-Tuning</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className={`text-sm font-bold ${fineTuningAvailable ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {fineTuningAvailable ? 'JSONL Export Ready' : 'Config Mode Only'}
             </div>
-            <p className="mt-1 text-xs text-blue-400 font-mono">{config?.version || 'v2.4'}</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-800 bg-slate-900/60">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-400">Training Epochs</CardTitle>
-            <Activity className="h-4 w-4 text-emerald-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-xl font-bold text-white">{config?.epochsCompleted || 48}</div>
-            <p className="mt-1 text-xs text-slate-500">Fine-tuning iterations</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-800 bg-slate-900/60">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-400">Alignment Score</CardTitle>
-            <ShieldCheck className="h-4 w-4 text-indigo-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-xl font-bold text-white">{config?.alignmentScore || 98.7}%</div>
-            <p className="mt-1 text-xs text-slate-500">Executive rubric fidelity</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-800 bg-slate-900/60">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm font-medium text-slate-400">Domain Rules</CardTitle>
-            <Layers className="h-4 w-4 text-amber-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-xl font-bold text-white">{config?.customRules?.length || 3}</div>
-            <p className="mt-1 text-xs text-slate-500">Active heuristic gates</p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {fineTuningAvailable ? 'OpenAI SFT compatible' : 'No fine-tuning provider active'}
+            </p>
           </CardContent>
         </Card>
       </div>
 
-      {/* Success Notification */}
-      {successBanner && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-emerald-800/60 bg-emerald-950/40 p-4 text-xs text-emerald-300 animate-in fade-in">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-          <span>{successBanner}</span>
-        </div>
-      )}
+      {/* Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+        {[
+          { id: 'rules', label: 'System Instructions & Rules' },
+          { id: 'examples', label: 'Few-Shot Dataset (Import / Export)' },
+          { id: 'playground', label: 'Model Comparison Playground' },
+          { id: 'versions', label: 'Version History' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id as typeof activeTab)}
+            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition-colors ${
+              activeTab === tab.id
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-      {/* Training Workspace: 2 Columns */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column: Fine-tuning Forms */}
-        <div className="lg:col-span-6 space-y-6">
-          {/* Add Training Pair Card */}
+      {/* TAB 1: System Instructions & Rules */}
+      {activeTab === 'rules' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="border-slate-800 bg-slate-900/60">
-            <CardHeader className="pb-3 border-b border-slate-800">
-              <CardTitle className="text-base text-white flex items-center gap-2">
-                <Flame className="h-4 w-4 text-orange-400" />
-                <span>Fine-Tune Model with Example Pair</span>
-              </CardTitle>
-              <p className="text-xs text-slate-400">
-                Train your model on high-performing responses so it matches your brand voice and workflows.
-              </p>
+            <CardHeader>
+              <CardTitle className="text-base text-white">1. Core System Instructions</CardTitle>
             </CardHeader>
-            <CardContent className="pt-4">
-              <form onSubmit={handleTrainExample} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Specialized Domain Category
-                  </label>
-                  <select
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value as TrainingExample['category'])}
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
-                  >
-                    <option value="general">General Business Inquiries</option>
-                    <option value="email">Executive Communications & Proposals</option>
-                    <option value="social">High-Converting Social Posts</option>
-                    <option value="product">Product Descriptions & Copy</option>
-                    <option value="summary">Document Summaries & Takeaways</option>
-                    <option value="strategy">Strategic Growth & Brainstorming</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    User Query / Scenario Prompt
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={promptInput}
-                    onChange={(e) => setPromptInput(e.target.value)}
-                    placeholder="e.g. How should we follow up with an enterprise buyer who stalled?"
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Target Executive Output / Completion
-                  </label>
-                  <textarea
-                    rows={4}
-                    required
-                    value={completionInput}
-                    onChange={(e) => setCompletionInput(e.target.value)}
-                    placeholder="Provide the ideal structured markdown response your model should generate..."
-                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none resize-none font-mono"
-                  />
-                </div>
-
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="primary"
-                  className="w-full"
-                  isLoading={isTraining}
-                  leftIcon={<Sparkles className="h-3.5 w-3.5" />}
-                >
-                  {isTraining ? 'Training Weights...' : 'Train Model Weight'}
+            <CardContent>
+              <form onSubmit={handleSaveInstructions} className="space-y-3">
+                <textarea
+                  rows={5}
+                  value={instructionsInput}
+                  onChange={(e) => setInstructionsInput(e.target.value)}
+                  className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  placeholder="Define assistant persona, expertise, and baseline constraints..."
+                />
+                <Button type="submit" size="sm" variant="primary" disabled={isSaving} leftIcon={<Save className="h-3.5 w-3.5" />}>
+                  Save System Instructions
                 </Button>
               </form>
             </CardContent>
           </Card>
 
-          {/* Add Heuristic Rule Card */}
           <Card className="border-slate-800 bg-slate-900/60">
-            <CardHeader className="pb-3 border-b border-slate-800">
-              <CardTitle className="text-base text-white flex items-center gap-2">
-                <Layers className="h-4 w-4 text-blue-400" />
-                <span>Add Behavioral Heuristic Rule</span>
-              </CardTitle>
+            <CardHeader>
+              <CardTitle className="text-base text-white">2. Custom Behavioral Rules</CardTitle>
             </CardHeader>
-            <CardContent className="pt-4">
-              <form onSubmit={handleAddRule} className="space-y-3">
+            <CardContent className="space-y-4">
+              <form onSubmit={handleAddRule} className="flex gap-2">
                 <input
                   type="text"
-                  required
                   value={ruleInput}
                   onChange={(e) => setRuleInput(e.target.value)}
-                  placeholder="e.g. Always structure SaaS comparisons with a pros/cons table."
-                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  placeholder="e.g. Always include security edge cases when writing SQL..."
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
                 />
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="secondary"
-                  className="w-full"
-                  leftIcon={<Plus className="h-3.5 w-3.5" />}
-                >
-                  Inject Rule
+                <Button type="submit" size="sm" variant="primary" disabled={isSaving}>
+                  <Plus className="h-4 w-4" />
                 </Button>
               </form>
 
-              {/* Active Rules List */}
-              <div className="mt-4 pt-3 border-t border-slate-800 space-y-1.5">
-                <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                  Active Behavioral Rules:
-                </p>
-                {config?.customRules?.map((rule, idx) => (
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {(config?.customRules || []).map((rule, idx) => (
                   <div
                     key={idx}
-                    className="flex items-start gap-2 rounded bg-slate-950/80 p-2 text-xs text-slate-300 border border-slate-800/80"
+                    className="flex items-start justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-300"
                   >
-                    <CheckCircle2 className="h-3.5 w-3.5 text-blue-400 shrink-0 mt-0.5" />
-                    <span>{rule}</span>
+                    <span>
+                      <strong className="text-blue-400">{idx + 1}.</strong> {rule}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRule(idx)}
+                      aria-label="Remove rule"
+                      className="text-slate-500 hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 ))}
               </div>
             </CardContent>
           </Card>
         </div>
+      )}
 
-        {/* Right Column: Live Model Testing Playground */}
-        <div className="lg:col-span-6 space-y-6">
-          <Card className="flex flex-col h-full border-slate-800 bg-slate-900/60">
-            <CardHeader className="pb-3 border-b border-slate-800 flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-base text-white flex items-center gap-2">
-                  <Code className="h-4 w-4 text-emerald-400" />
-                  <span>Model Playground Tester</span>
+      {/* TAB 2: Few-Shot Examples */}
+      {activeTab === 'examples' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card className="lg:col-span-5 border-slate-800 bg-slate-900/60">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle className="text-base text-white">
+                  {editingId ? 'Edit Example' : 'Add Few-Shot Example'}
                 </CardTitle>
-                <p className="text-xs text-slate-400">
-                  Verify how your trained model responds to business scenarios in real time.
-                </p>
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(null);
+                      setExPrompt('');
+                      setExCompletion('');
+                    }}
+                    className="text-xs text-slate-400 hover:text-white flex items-center gap-1"
+                  >
+                    <X className="h-3.5 w-3.5" /> Cancel
+                  </button>
+                )}
               </div>
             </CardHeader>
-
-            <CardContent className="flex-1 p-5 flex flex-col justify-between space-y-4">
-              <form onSubmit={handleTestInference} className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={testPrompt}
-                    onChange={(e) => setTestPrompt(e.target.value)}
-                    placeholder="Enter query to test model..."
-                    className="flex-1 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
-                  />
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="primary"
-                    disabled={isTesting || !testPrompt.trim()}
-                    leftIcon={<Send className="h-3.5 w-3.5" />}
+            <CardContent>
+              <form onSubmit={handleSaveExample} className="space-y-3">
+                <div>
+                  <label className="text-[11px] font-medium text-slate-300 block mb-1">Category</label>
+                  <select
+                    value={exCategory}
+                    onChange={(e) => setExCategory(e.target.value as ExampleCategory)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-blue-500 focus:outline-none"
                   >
-                    Test
-                  </Button>
+                    {['general', 'coding', 'strategy', 'email', 'social', 'product', 'summary'].map((c) => (
+                      <option key={c} value={c}>
+                        {c.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-300 block mb-1">Sample User Prompt</label>
+                  <textarea
+                    rows={3}
+                    value={exPrompt}
+                    onChange={(e) => setExPrompt(e.target.value)}
+                    placeholder="e.g. Bhai ye API error debug karo..."
+                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-300 block mb-1">Ideal Assistant Output</label>
+                  <textarea
+                    rows={5}
+                    value={exCompletion}
+                    onChange={(e) => setExCompletion(e.target.value)}
+                    placeholder="Provide the ideal tone, structure, and formatting..."
+                    className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-white focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <Button type="submit" size="sm" variant="primary" disabled={isSaving} className="w-full justify-center">
+                  {editingId ? 'Save Changes' : 'Add Example to Guidance Set'}
+                </Button>
               </form>
 
-              {/* Output Display Area */}
-              <div className="flex-1 min-h-[320px] rounded-xl border border-slate-800 bg-slate-950 p-4 text-xs text-slate-200 overflow-y-auto">
-                {isTesting && !testResponse ? (
-                  <div className="flex h-full flex-col items-center justify-center space-y-2 text-slate-400">
-                    <Loader2 className="h-6 w-6 animate-spin text-blue-500" />
-                    <p>Executing native model inference...</p>
-                  </div>
-                ) : testResponse ? (
-                  <MarkdownRenderer content={testResponse} />
-                ) : (
-                  <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
-                    <Cpu className="h-8 w-8 text-slate-700 mb-2" />
-                    <p className="font-medium text-slate-400">Inference Ready</p>
-                    <p className="text-[11px] mt-1 text-slate-500">
-                      Click &quot;Test&quot; above to evaluate your fine-tuned model.
-                    </p>
-                  </div>
-                )}
+              {/* Import / Export Actions */}
+              <div className="mt-4 pt-4 border-t border-slate-800 flex flex-wrap gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-300 hover:text-white cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Import JSON / JSONL</span>
+                  <input type="file" accept=".json,.jsonl" onChange={handleImportDataset} className="hidden" />
+                </label>
+                <Button type="button" size="sm" variant="outline" onClick={handleExportJson} leftIcon={<Download className="h-3.5 w-3.5" />}>
+                  JSON
+                </Button>
+                <a
+                  href="/api/ai/train?format=jsonl"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-blue-400 hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>OpenAI JSONL</span>
+                </a>
               </div>
             </CardContent>
           </Card>
-        </div>
-      </div>
 
-      {/* Trained Knowledge Base Datasets Section */}
-      <div className="space-y-4 pt-4 border-t border-slate-800">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-semibold text-white">Fine-Tuned Domain Datasets</h3>
-            <p className="text-xs text-slate-400">
-              Active training pairs integrated into your model&apos;s retrieval and generation pipeline.
-            </p>
-          </div>
-          <Badge variant="info">{dataset.length} Examples</Badge>
-        </div>
+          <div className="lg:col-span-7 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Dataset Examples ({filteredExamples.length})</h3>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-300"
+              >
+                <option value="all">All Categories</option>
+                {['general', 'coding', 'strategy', 'email', 'social', 'product', 'summary'].map((c) => (
+                  <option key={c} value={c}>
+                    {c.toUpperCase()}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {dataset.map((item) => (
-            <Card key={item.id} className="border-slate-800 bg-slate-900/60 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <Badge variant="info" className="capitalize text-[10px]">
-                  {item.category}
-                </Badge>
-                <button
-                  onClick={() => handleDeleteExample(item.id)}
-                  aria-label="Remove training example"
-                  className="text-slate-500 hover:text-red-400 p-1 rounded transition-colors"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-white">Prompt:</p>
-                <p className="text-xs text-slate-300 mt-0.5 line-clamp-2">{item.prompt}</p>
-              </div>
-
-              <div>
-                <p className="text-xs font-semibold text-white">Trained Output:</p>
-                <div className="text-[11px] text-slate-400 font-mono bg-slate-950 p-2.5 rounded border border-slate-800/80 line-clamp-3">
-                  {item.completion.replace(/[#*`]/g, '')}
+            <div className="space-y-3">
+              {filteredExamples.map((ex) => (
+                <div key={ex.id} className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Badge variant="info" className="text-[10px]">
+                      {ex.category}
+                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditingExample(ex)}
+                        aria-label="Edit example"
+                        className="text-slate-400 hover:text-blue-400"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteExample(ex.id)}
+                        aria-label="Delete example"
+                        className="text-slate-400 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs font-semibold text-white">{ex.prompt}</p>
+                  <p className="text-xs text-slate-400 whitespace-pre-wrap line-clamp-4">{ex.completion}</p>
                 </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Side-by-Side Comparison Playground */}
+      {activeTab === 'playground' && (
+        <div className="space-y-6">
+          <Card className="border-slate-800 bg-slate-900/60">
+            <CardHeader>
+              <CardTitle className="text-base text-white flex items-center gap-2">
+                <GitCompare className="h-4 w-4 text-blue-400" />
+                <span>Compare Two Models with Active Behavioral Config</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleCompareModels} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-400 block mb-1">Model A</label>
+                    <select
+                      value={modelA}
+                      onChange={(e) => setModelA(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white"
+                    >
+                      {SUPPORTED_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.providerName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-400 block mb-1">Model B</label>
+                    <select
+                      value={modelB}
+                      onChange={(e) => setModelB(e.target.value)}
+                      className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white"
+                    >
+                      {SUPPORTED_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} ({m.providerName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={playPrompt}
+                  onChange={(e) => setPlayPrompt(e.target.value)}
+                  placeholder="Enter a test prompt (English, Roman Urdu, coding, or strategy)..."
+                  className="w-full rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs text-white focus:border-blue-500 focus:outline-none"
+                />
+
+                <Button type="submit" size="sm" variant="primary" disabled={isComparing}>
+                  {isComparing ? (
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Running Comparison...
+                    </span>
+                  ) : (
+                    'Run Side-by-Side Evaluation'
+                  )}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+
+          {comparisons.length > 0 && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {comparisons.map((comp) => (
+                <Card key={comp.slot} className="border-slate-800 bg-slate-900/60">
+                  <CardHeader className="pb-3 border-b border-slate-800/80">
+                    <div className="flex items-center justify-between gap-2">
+                      <CardTitle className="text-sm text-white">
+                        Model {comp.slot}: {comp.metrics.modelUsed}
+                      </CardTitle>
+                      <Badge variant={comp.metrics.isRealLLM ? 'success' : 'warning'} className="text-[10px]">
+                        {comp.metrics.providerName}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[11px] text-slate-400 pt-1">
+                      <span>Latency: <strong className="text-white">{comp.metrics.latencyMs}ms</strong></span>
+                      <span>Tokens (~): <strong className="text-white">{comp.metrics.estimatedTokens}</strong></span>
+                      <span>Words: <strong className="text-white">{comp.metrics.wordCount}</strong></span>
+                      <span>Structured: <strong className="text-white">{comp.metrics.hasStructuredFormatting ? 'Yes' : 'No'}</strong></span>
+                    </div>
+                    {comp.fallbackTriggered && comp.fallbackReason && (
+                      <p className="text-[11px] text-amber-300 pt-1">Fallback notice: {comp.fallbackReason}</p>
+                    )}
+                  </CardHeader>
+                  <CardContent className="pt-4">
+                    <MarkdownRenderer content={comp.text} className="text-xs" />
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: Version History */}
+      {activeTab === 'versions' && (
+        <div className="space-y-3">
+          {(config?.versions || []).map((ver) => (
+            <div
+              key={ver.version}
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-blue-400" />
+                  <span className="text-sm font-semibold text-white">
+                    v{ver.version} — {ver.label}
+                  </span>
+                  {ver.version === config?.activeVersion && (
+                    <Badge variant="success" className="text-[10px]">Active</Badge>
+                  )}
+                </div>
+                <p className="text-xs text-slate-400">
+                  {ver.rulesCount} rules • {ver.examplesCount} examples • Saved {new Date(ver.createdAt).toLocaleString()}
+                </p>
               </div>
-            </Card>
+
+              {ver.version !== config?.activeVersion && (
+                <Button size="sm" variant="outline" onClick={() => handleRestoreVersion(ver.version)}>
+                  Restore Snapshot
+                </Button>
+              )}
+            </div>
           ))}
         </div>
-      </div>
+      )}
     </div>
   );
 }

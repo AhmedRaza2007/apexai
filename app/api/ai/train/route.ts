@@ -1,29 +1,56 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getTuningConfig,
-  getTrainingDataset,
-  addTrainingExample,
-  addCustomRule,
-  removeTrainingExample,
-  TrainingExample,
-} from '@/lib/ai/native-engine';
+  addBehavioralExample,
+  addBehavioralRule,
+  deleteBehavioralExample,
+  deleteBehavioralRule,
+  evaluateResponseQuality,
+  ExampleCategory,
+  exportOpenAIJsonl,
+  getBehavioralConfig,
+  importBehavioralExamples,
+  restoreBehavioralVersion,
+  updateBehavioralExample,
+  updateSystemInstructions,
+} from '@/lib/ai/behavioral-config';
 import { sanitizeText } from '@/lib/security';
+import { dispatchInferenceOnce, isOpenAIConfigured } from '@/lib/ai/providers';
+import { buildIntelligentSystemPrompt, detectLanguageAndIntent } from '@/lib/ai/conversation-intelligence';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
-  const config = getTuningConfig();
-  const dataset = getTrainingDataset();
+const VALID_CATEGORIES: ExampleCategory[] = [
+  'general',
+  'coding',
+  'email',
+  'social',
+  'product',
+  'summary',
+  'strategy',
+];
 
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  if (searchParams.get('format') === 'jsonl') {
+    const jsonl = exportOpenAIJsonl();
+    return new Response(jsonl, {
+      headers: {
+        'Content-Type': 'application/jsonl',
+        'Content-Disposition': 'attachment; filename="apexai-finetune-dataset.jsonl"',
+      },
+    });
+  }
+
+  const state = getBehavioralConfig();
   return NextResponse.json({
     success: true,
-    model: config.modelName,
-    version: config.version,
-    alignmentScore: config.alignmentScore,
-    epochsCompleted: config.epochsCompleted,
-    customRules: config.customRules,
-    dataset,
+    mode: 'behavioral-configuration-and-few-shot',
+    fineTuningAvailable: isOpenAIConfigured(),
+    fineTuningNote: isOpenAIConfigured()
+      ? 'OpenAI JSONL export ready for supervised fine-tuning jobs.'
+      : 'Neural weight fine-tuning requires OPENAI_API_KEY. Edits below configure runtime system instructions, behavioral rules, and few-shot guidance.',
+    config: state,
   });
 }
 
@@ -34,53 +61,115 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
     }
 
-    const { type = 'example', category = 'general', prompt, completion, rule } = body;
+    const { type = 'example' } = body;
+
+    if (type === 'instructions') {
+      const instructions = sanitizeText(body.systemInstructions || '', 3000);
+      if (!instructions) {
+        return NextResponse.json({ error: 'System instructions cannot be empty.' }, { status: 400 });
+      }
+      const config = updateSystemInstructions(instructions);
+      return NextResponse.json({ success: true, config });
+    }
 
     if (type === 'rule') {
-      if (!rule || typeof rule !== 'string' || !rule.trim()) {
-        return NextResponse.json({ error: 'Please provide a non-empty rule string.' }, { status: 400 });
+      const rule = sanitizeText(body.rule || '', 500);
+      if (!rule) {
+        return NextResponse.json({ error: 'Please provide a non-empty behavioral rule.' }, { status: 400 });
       }
-      const cleanRule = sanitizeText(rule, 500);
-      addCustomRule(cleanRule);
+      const config = addBehavioralRule(rule);
+      return NextResponse.json({ success: true, config });
+    }
+
+    if (type === 'restore') {
+      const ver = Number(body.version);
+      const restored = restoreBehavioralVersion(ver);
+      if (!restored) {
+        return NextResponse.json({ error: `Version v${ver} not found.` }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, config: restored });
+    }
+
+    if (type === 'import') {
+      if (!Array.isArray(body.items)) {
+        return NextResponse.json({ error: 'Import payload must include an items array.' }, { status: 400 });
+      }
+      const count = importBehavioralExamples(
+        body.items.slice(0, 100).map((it: { category?: string; prompt?: string; completion?: string }) => ({
+          category: it?.category,
+          prompt: sanitizeText(it?.prompt || '', 4000),
+          completion: sanitizeText(it?.completion || '', 12000),
+        }))
+      );
+      return NextResponse.json({ success: true, importedCount: count, config: getBehavioralConfig() });
+    }
+
+    if (type === 'compare') {
+      const testPrompt = sanitizeText(body.prompt || '', 4000);
+      const modelA = sanitizeText(body.modelA || 'gemini-2.0-flash', 100);
+      const modelB = sanitizeText(body.modelB || 'llama-3.3-70b-versatile', 100);
+      if (!testPrompt) {
+        return NextResponse.json({ error: 'Playground prompt is required.' }, { status: 400 });
+      }
+
+      const cfg = getBehavioralConfig();
+      const analysis = detectLanguageAndIntent(testPrompt);
+      const systemPrompt = buildIntelligentSystemPrompt({
+        analysis,
+        customInstructions: cfg.systemInstructions,
+        behavioralRules: cfg.customRules,
+        fewShotExamples: cfg.examples.slice(0, 4),
+      });
+
+      const [resA, resB] = await Promise.all([
+        dispatchInferenceOnce([{ role: 'user', content: testPrompt }], modelA, systemPrompt, req.signal),
+        dispatchInferenceOnce([{ role: 'user', content: testPrompt }], modelB, systemPrompt, req.signal),
+      ]);
+
       return NextResponse.json({
         success: true,
-        message: 'Custom training rule integrated into model weights.',
-        config: getTuningConfig(),
+        comparisons: [
+          {
+            slot: 'A',
+            requestedModel: modelA,
+            text: resA.text,
+            fallbackTriggered: resA.fallbackTriggered,
+            fallbackReason: resA.fallbackReason,
+            metrics: evaluateResponseQuality(resA.text, resA.latencyMs, resA.modelUsed, resA.providerName, resA.isRealLLM),
+          },
+          {
+            slot: 'B',
+            requestedModel: modelB,
+            text: resB.text,
+            fallbackTriggered: resB.fallbackTriggered,
+            fallbackReason: resB.fallbackReason,
+            metrics: evaluateResponseQuality(resB.text, resB.latencyMs, resB.modelUsed, resB.providerName, resB.isRealLLM),
+          },
+        ],
       });
     }
 
-    // Default: Add training pair
-    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-      return NextResponse.json({ error: 'Training prompt cannot be empty.' }, { status: 400 });
+    // Add or Edit example
+    const prompt = sanitizeText(body.prompt || '', 5000);
+    const completion = sanitizeText(body.completion || '', 15000);
+    if (!prompt || !completion) {
+      return NextResponse.json({ error: 'Both prompt and expected completion are required.' }, { status: 400 });
     }
-    if (!completion || typeof completion !== 'string' || !completion.trim()) {
-      return NextResponse.json({ error: 'Training completion/output cannot be empty.' }, { status: 400 });
+
+    const cat = VALID_CATEGORIES.includes(body.category) ? (body.category as ExampleCategory) : 'general';
+
+    if (type === 'edit_example' && body.id) {
+      const updated = updateBehavioralExample(String(body.id), cat, prompt, completion);
+      if (!updated) {
+        return NextResponse.json({ error: 'Example not found.' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, example: updated, config: getBehavioralConfig() });
     }
 
-    const cleanPrompt = sanitizeText(prompt, 5000);
-    const cleanCompletion = sanitizeText(completion, 15000);
-
-    const validCategories: TrainingExample['category'][] = [
-      'general',
-      'email',
-      'social',
-      'product',
-      'summary',
-      'strategy',
-    ];
-    const targetCategory = validCategories.includes(category) ? category : 'general';
-
-    const newExample = addTrainingExample(targetCategory, cleanPrompt, cleanCompletion);
-
-    return NextResponse.json({
-      success: true,
-      message: 'New training example synthesized and aligned with model weights.',
-      example: newExample,
-      config: getTuningConfig(),
-    });
+    const created = addBehavioralExample(cat, prompt, completion);
+    return NextResponse.json({ success: true, example: created, config: getBehavioralConfig() });
   } catch (err: unknown) {
-    const error = err as Error;
-    return NextResponse.json({ error: error.message || 'Failed to train model.' }, { status: 500 });
+    return NextResponse.json({ error: (err as Error).message || 'Operation failed.' }, { status: 500 });
   }
 }
 
@@ -88,15 +177,20 @@ export async function DELETE(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
+    const ruleIndex = searchParams.get('ruleIndex');
 
-    if (!id) {
-      return NextResponse.json({ error: 'Missing example id parameter.' }, { status: 400 });
+    if (ruleIndex !== null) {
+      const config = deleteBehavioralRule(Number(ruleIndex));
+      return NextResponse.json({ success: true, config });
     }
 
-    removeTrainingExample(id);
-    return NextResponse.json({ success: true, message: `Removed training example ${id}` });
+    if (!id) {
+      return NextResponse.json({ error: 'Missing id or ruleIndex parameter.' }, { status: 400 });
+    }
+
+    const config = deleteBehavioralExample(id);
+    return NextResponse.json({ success: true, config });
   } catch (err: unknown) {
-    const error = err as Error;
-    return NextResponse.json({ error: error.message || 'Failed to remove example.' }, { status: 500 });
+    return NextResponse.json({ error: (err as Error).message || 'Delete failed.' }, { status: 500 });
   }
 }

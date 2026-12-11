@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { checkRateLimit, sanitizeText } from '@/lib/security';
+import { isOpenAIConfigured } from '@/lib/ai/providers';
+import { recordAuditLog } from '@/lib/audit';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -20,52 +22,55 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Text prompt is required for speech synthesis.' }, { status: 400 });
     }
 
-    const { text, voice = 'onyx', speed = 1.0 } = body;
-    const cleanText = sanitizeText(text, 2000);
-
-    // 1. OpenAI TTS API (US Flagship)
-    if (process.env.OPENAI_API_KEY?.trim()) {
-      try {
-        const ttsRes = await fetch('https://api.openai.com/v1/audio/speech', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY.trim()}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'tts-1',
-            input: cleanText,
-            voice,
-            speed,
-          }),
-        });
-
-        if (ttsRes.ok) {
-          const audioBuffer = await ttsRes.arrayBuffer();
-          return new Response(audioBuffer, {
-            headers: {
-              'Content-Type': 'audio/mpeg',
-              'Cache-Control': 'no-cache',
-            },
-          });
-        }
-      } catch (e) {
-        console.warn('OpenAI TTS failed, falling through:', e);
-      }
+    if (!isOpenAIConfigured()) {
+      return NextResponse.json(
+        {
+          error:
+            'Neural MP3 TTS generation requires OPENAI_API_KEY configured on the server. Use the in-browser Listen button in Chat for zero-key speech playback.',
+          requiresConfiguration: true,
+        },
+        { status: 503 }
+      );
     }
 
-    // 2. High-quality standard voice sample fallback
-    const sampleVoices: Record<string, string> = {
-      onyx: 'https://cdn.pixabay.com/download/audio/2022/03/15/audio_2c525f0e9b.mp3',
-      nova: 'https://cdn.pixabay.com/download/audio/2022/01/18/audio_d0a13f69d2.mp3',
-      alloy: 'https://cdn.pixabay.com/download/audio/2022/03/15/audio_c8c67c7e5a.mp3',
-    };
+    const { text, voice = 'onyx', speed = 1.0 } = body;
+    const cleanText = sanitizeText(text, 2000);
+    const t0 = Date.now();
 
-    const fallbackUrl = sampleVoices[voice] || sampleVoices.onyx;
-    const redirectRes = await fetch(fallbackUrl);
-    const buffer = await redirectRes.arrayBuffer();
+    const ttsRes = await fetch('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.OPENAI_API_KEY!.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({
+        model: 'tts-1',
+        input: cleanText,
+        voice,
+        speed: Math.min(2.0, Math.max(0.5, Number(speed) || 1.0)),
+      }),
+    });
 
-    return new Response(buffer, {
+    if (!ttsRes.ok) {
+      const errBody = await ttsRes.json().catch(() => ({}));
+      return NextResponse.json(
+        { error: errBody?.error?.message || `OpenAI TTS returned HTTP ${ttsRes.status}` },
+        { status: ttsRes.status }
+      );
+    }
+
+    await recordAuditLog({
+      userId: 'audio-speak',
+      action: 'audio_speak',
+      model: 'tts-1',
+      provider: 'openai',
+      status: 'success',
+      latencyMs: Date.now() - t0,
+    });
+
+    const audioBuffer = await ttsRes.arrayBuffer();
+    return new Response(audioBuffer, {
       headers: {
         'Content-Type': 'audio/mpeg',
         'Cache-Control': 'no-cache',

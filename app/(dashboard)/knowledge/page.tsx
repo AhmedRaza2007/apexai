@@ -25,6 +25,7 @@ import {
   KnowledgeDocument,
   DEFAULT_COLLECTION,
   chunkDocumentText,
+  computeLocalVector,
   searchKnowledgeBase,
   getLocalKnowledgeCollections,
   saveLocalKnowledgeCollections,
@@ -40,14 +41,18 @@ export default function KnowledgeStudioPage() {
   const [newDocContent, setNewDocContent] = useState('');
   const [customInstructions, setCustomInstructions] = useState('');
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   useEffect(() => {
-    const list = getLocalKnowledgeCollections();
-    setCollections(list);
-    if (list.length > 0) {
-      setActiveCollectionId(list[0].id);
-      setCustomInstructions(list[0].customInstructions);
-    }
+    const timer = setTimeout(() => {
+      const list = getLocalKnowledgeCollections();
+      setCollections(list);
+      if (list.length > 0) {
+        setActiveCollectionId(list[0].id);
+        setCustomInstructions(list[0].customInstructions);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const activeCollection =
@@ -64,6 +69,7 @@ export default function KnowledgeStudioPage() {
     if (!newDocTitle.trim() || !newDocContent.trim()) return;
 
     const chunks = chunkDocumentText(newDocContent);
+    const chunkVectors = chunks.map((c) => computeLocalVector(c));
     const newDoc: KnowledgeDocument = {
       id: `doc-${Date.now()}`,
       name: newDocTitle.trim().endsWith('.md') ? newDocTitle.trim() : `${newDocTitle.trim()}.md`,
@@ -71,6 +77,8 @@ export default function KnowledgeStudioPage() {
       sizeBytes: new Blob([newDocContent]).size,
       content: newDocContent.trim(),
       chunks,
+      chunkVectors,
+      embeddingMethod: 'local-vector',
       tags: ['manual-upload', 'company-doc'],
       uploadedAt: new Date().toISOString(),
     };
@@ -94,46 +102,63 @@ export default function KnowledgeStudioPage() {
     setTimeout(() => setSaveSuccess(false), 2500);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsUploading(true);
-    const reader = new FileReader();
+    setUploadError(null);
 
-    reader.onload = (event) => {
-      const text = event.target?.result as string;
-      if (text) {
-        const chunks = chunkDocumentText(text);
-        const newDoc: KnowledgeDocument = {
-          id: `doc-${Date.now()}`,
-          name: file.name,
-          type: (file.name.split('.').pop() as any) || 'txt',
-          sizeBytes: file.size,
-          content: text,
-          chunks,
-          tags: ['file-import'],
-          uploadedAt: new Date().toISOString(),
-        };
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
 
-        const updated = collections.map((col) => {
-          if (col.id === activeCollection.id) {
-            return {
-              ...col,
-              documents: [newDoc, ...col.documents],
-              updatedAt: new Date().toISOString(),
-            };
-          }
-          return col;
-        });
+      const res = await fetch('/api/knowledge/extract', {
+        method: 'POST',
+        body: formData,
+      });
 
-        setCollections(updated);
-        saveLocalKnowledgeCollections(updated);
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.document) {
+        setUploadError(data.error || 'Could not extract readable text from this file.');
+        return;
       }
-      setIsUploading(false);
-    };
 
-    reader.readAsText(file);
+      const extracted = data.document;
+      const newDoc: KnowledgeDocument = {
+        id: `doc-${Date.now()}`,
+        name: extracted.name,
+        type: extracted.type,
+        sizeBytes: extracted.sizeBytes,
+        content: extracted.content,
+        chunks: extracted.chunks,
+        chunkVectors: extracted.chunkVectors,
+        embeddingMethod: extracted.embeddingMethod || 'local-vector',
+        tags: ['file-import'],
+        uploadedAt: new Date().toISOString(),
+      };
+
+      const updated = collections.map((col) => {
+        if (col.id === activeCollection.id) {
+          return {
+            ...col,
+            documents: [newDoc, ...col.documents],
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return col;
+      });
+
+      setCollections(updated);
+      saveLocalKnowledgeCollections(updated);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
+    } catch (err) {
+      setUploadError((err as Error).message || 'Upload failed.');
+    } finally {
+      setIsUploading(false);
+      e.target.value = '';
+    }
   };
 
   const handleDeleteDocument = (docId: string) => {
@@ -217,14 +242,22 @@ export default function KnowledgeStudioPage() {
                 <span className="text-xs font-semibold text-white">
                   {isUploading ? 'Chunking document...' : 'Click to upload document'}
                 </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">Supports .md, .txt, .csv, .docx files</span>
+                <span className="text-[11px] text-slate-500 mt-0.5">
+                  Supports .pdf, .docx, .md, .txt, .csv, .json files (up to 5 MB)
+                </span>
                 <input
                   type="file"
-                  accept=".md,.txt,.csv,.json,.doc,.docx"
+                  accept=".pdf,.docx,.md,.txt,.csv,.json"
                   onChange={handleFileUpload}
                   className="hidden"
                 />
               </label>
+
+              {uploadError && (
+                <div className="rounded-lg border border-red-500/40 bg-red-950/30 p-3 text-xs text-red-200">
+                  {uploadError}
+                </div>
+              )}
 
               {/* Manual Document Entry Form */}
               <form onSubmit={handleAddManualDocument} className="space-y-3 pt-2 border-t border-slate-800">

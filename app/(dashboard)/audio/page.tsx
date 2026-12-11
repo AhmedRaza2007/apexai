@@ -47,21 +47,25 @@ export default function AudioStudioPage() {
   const [selectedVoice, setSelectedVoice] = useState('onyx');
   const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [speakNotice, setSpeakNotice] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Dictation state
   const [isRecording, setIsRecording] = useState(false);
+  const [dictationLang, setDictationLang] = useState<'en-US' | 'ur-PK' | 'hi-IN'>('en-US');
   const [dictatedText, setDictatedText] = useState('');
   const [copied, setCopied] = useState(false);
-  const recognitionRef = useRef<any>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
 
   useEffect(() => {
-    const list = getLocalAudioItems();
-    setHistory(list);
-    if (list.length > 0) {
-      setTranscriptResult(list[0]);
-    }
+    const timer = setTimeout(() => {
+      const list = getLocalAudioItems();
+      setHistory(list);
+      if (list.length > 0) {
+        setTranscriptResult(list[0]);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -100,6 +104,7 @@ export default function AudioStudioPage() {
   const handleSynthesizeVoice = async () => {
     if (!speechText.trim() || isSynthesizing) return;
     setIsSynthesizing(true);
+    setSpeakNotice(null);
 
     try {
       const res = await fetch('/api/audio/speak', {
@@ -109,7 +114,20 @@ export default function AudioStudioPage() {
       });
 
       if (!res.ok) {
-        throw new Error('Speech synthesis failed.');
+        const errJson = await res.json().catch(() => ({}));
+        // Offer instant browser speech synthesis if server OpenAI TTS isn't configured
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(speechText);
+          window.speechSynthesis.speak(utter);
+          setSpeakNotice(
+            errJson.error
+              ? `${errJson.error} Playing via browser Speech Synthesis instead.`
+              : 'Playing via browser Speech Synthesis.'
+          );
+          return;
+        }
+        throw new Error(errJson.error || 'Speech synthesis failed.');
       }
 
       const blob = await res.blob();
@@ -118,12 +136,10 @@ export default function AudioStudioPage() {
 
       if (audioRef.current) {
         audioRef.current.src = url;
-        audioRef.current.play();
-        setIsPlaying(true);
+        void audioRef.current.play();
       }
     } catch (e) {
-      console.error(e);
-      alert('Could not synthesize speech.');
+      setSpeakNotice((e as Error).message || 'Could not synthesize speech.');
     } finally {
       setIsSynthesizing(false);
     }
@@ -139,23 +155,50 @@ export default function AudioStudioPage() {
       recognitionRef.current?.stop();
       setIsRecording(false);
     } else {
-      const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const win = window as unknown as {
+        SpeechRecognition?: new () => {
+          continuous: boolean;
+          interimResults: boolean;
+          lang: string;
+          onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          continuous: boolean;
+          interimResults: boolean;
+          lang: string;
+          onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        };
+      };
+      const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
+      if (!SpeechRecognition) return;
+
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = 'en-US';
+      recognition.lang = dictationLang;
 
-      recognition.onresult = (event: any) => {
-        let transcript = '';
+      recognition.onresult = (event) => {
+        let finalTranscript = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript;
+          }
         }
-        setDictatedText((prev) => (prev ? prev + ' ' : '') + transcript);
+        const cleaned = finalTranscript.trim();
+        if (cleaned) {
+          setDictatedText((prev) => (prev ? `${prev.trimEnd()} ${cleaned}` : cleaned));
+        }
       };
 
-      recognition.onerror = (e: any) => {
-        console.error('Speech recognition error:', e);
+      recognition.onerror = () => {
         setIsRecording(false);
       };
 
@@ -434,6 +477,12 @@ export default function AudioStudioPage() {
                   <Volume2 className="h-10 w-10" />
                 </div>
 
+                {speakNotice && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-950/30 p-3 text-xs text-amber-200 text-left w-full">
+                    {speakNotice}
+                  </div>
+                )}
+
                 <audio ref={audioRef} controls className="w-full max-w-md" />
 
                 {audioUrl && (
@@ -462,6 +511,19 @@ export default function AudioStudioPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="p-8 space-y-6 text-center">
+            <div className="flex items-center justify-center gap-2">
+              <label className="text-xs text-slate-400">Recognition Language:</label>
+              <select
+                value={dictationLang}
+                onChange={(e) => setDictationLang(e.target.value as 'en-US' | 'ur-PK' | 'hi-IN')}
+                className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+              >
+                <option value="en-US">English (US)</option>
+                <option value="ur-PK">Urdu / Roman Urdu (ur-PK)</option>
+                <option value="hi-IN">Hindi / Hinglish (hi-IN)</option>
+              </select>
+            </div>
+
             {/* Big Mic Button */}
             <div className="flex flex-col items-center justify-center space-y-3">
               <button
