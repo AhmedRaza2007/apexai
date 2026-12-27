@@ -13,6 +13,7 @@
 - **Live Web Search Grounding**: Toggle **Web Search** in chat to fetch real-time web context and cite sources.
 - **Executive Prompt Templates & Export**: Browse categorized strategic/marketing/coding prompt templates, search past threads, and export full threads to Markdown.
 - **Global Command Palette (`Ctrl + K`)**: Instant keyboard spotlight launcher across all studios, tools, and workspace settings.
+- **Live ChatGPT-Style Canvas Split-Pane (`CanvasPane`)**: Click **Canvas** in the header or **Open in Canvas** on any code block or AI response to preview live HTML/CSS/SVG/JS/Markdown, edit directly, refine via AI prompts, and export.
 - **Zero Thread-Lockup**: Throttled stream rendering (40ms buffer) and layout-safe instant scrolling prevent Chrome compositor freezing.
 
 ### 2. Provider-Based Multi-Model Architecture
@@ -73,8 +74,8 @@ Three structured tiers with **Unlimited AI Conversations** across all plans:
 - **Language**: TypeScript (Strict type checking, zero emit errors)
 - **Styling**: Tailwind CSS v4 (Dark Navy `#0B0F19`, Slate `#111827`, Electric Blue `#2563EB`)
 - **Icons**: Lucide React
-- **AI Providers**: Google Gemini REST API, OpenRouter, OpenAI Node SDK, ApexAI Native Engine
-- **Database & Auth**: Autonomous local account engine + Supabase SSR PostgreSQL adapter
+- **AI Providers**: OpenAI SDK, Anthropic Claude, Google Gemini, Groq Cloud, OpenRouter, Ollama Local, Custom OpenAI-Compatible, plus an honest Rule-Based Fallback.
+- **Database & Auth**: Supabase SSR PostgreSQL with strict Row Level Security (`001_initial_schema.sql` & `002_intelligence_and_memory.sql`) + User-Scoped Local Mode.
 
 ---
 
@@ -93,27 +94,28 @@ pnpm dev
 ```
 Open [http://localhost:3000](http://localhost:3000) to access the platform.
 
-### 3. Environment Variables (Optional)
+### 3. Environment Variables
 
-ApexAI operates immediately with zero API keys using its internal Native Engine and Sandbox Gateway. To connect external providers, copy `.env.example` to `.env.local`:
+Copy `.env.example` to `.env.local` and configure any AI providers you want active:
 
 ```bash
 cp .env.example .env.local
 ```
 
-Key environment variables:
-- `GEMINI_API_KEY`: Google Gemini API key
-- `OPENROUTER_API_KEY`: OpenRouter API key (for free Llama 3.3 70B, Mistral, Qwen)
-- `OPENAI_API_KEY`: OpenAI API key
-- `FAL_KEY`: fal.ai key for video generation
-- `LEMON_SQUEEZY_API_KEY` & `LEMON_SQUEEZY_STORE_ID`: Lemon Squeezy merchant gateway
-- `STRIPE_SECRET_KEY`: Stripe API key
+Key server-side environment variables:
+- `GEMINI_API_KEY`: Google Gemini API key (`gemini-2.0-flash`, `gemini-1.5-pro`)
+- `GROQ_API_KEY`: Groq Cloud API key (`llama-3.3-70b-versatile`)
+- `OPENAI_API_KEY`: OpenAI API key (`gpt-4o`, `gpt-4o-mini`, Whisper, TTS, DALL-E 3)
+- `ANTHROPIC_API_KEY`: Anthropic Claude API key (`claude-3-5-sonnet-20241022`)
+- `OPENROUTER_API_KEY`: OpenRouter API key (free open-weights models)
+- `OLLAMA_ENABLED=true` / `OLLAMA_BASE_URL`: Connect local Ollama LLMs
+- `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY`: Optional enhanced web research (DuckDuckGo/Wikipedia work without keys)
+- `NEXT_PUBLIC_SUPABASE_URL` & `NEXT_PUBLIC_SUPABASE_ANON_KEY`: Supabase Auth & PostgreSQL RLS (`supabase/migrations/001_initial_schema.sql` + `002_intelligence_and_memory.sql`)
 
-### 4. Production Build
+### 4. Verification, Tests & Production Build
 
 ```bash
 pnpm exec tsc --noEmit
-pnpm build
+pnpm test
+pnpm run build
 ```
-
-All 22 routes compile statically and dynamically with zero TypeScript warnings or webpack errors.

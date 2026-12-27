@@ -1,8 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { Menu, Plus, Key, Database, Search } from 'lucide-react';
+import { Menu, Plus, Key, Database, Search, Sun, Moon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface NavbarProps {
@@ -18,6 +18,32 @@ export function Navbar({
   isAIConnected,
   isDBConnected,
 }: NavbarProps) {
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        const saved = localStorage.getItem('apexai_theme');
+        if (saved === 'light') {
+          document.documentElement.classList.remove('dark');
+          document.documentElement.classList.add('light');
+          setTheme('light');
+        }
+      } catch {}
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    document.documentElement.classList.remove('dark', 'light');
+    document.documentElement.classList.add(next);
+    try {
+      localStorage.setItem('apexai_theme', next);
+    } catch {}
+  };
+
   return (
     <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-slate-800/80 bg-[#0B0F19]/80 px-4 backdrop-blur-md lg:px-8">
       {/* Left: Mobile Menu & Current Page Title */}
@@ -52,6 +78,17 @@ export function Navbar({
 
       {/* Right: Status Indicators & Quick Actions */}
       <div className="flex items-center gap-3">
+        {/* Theme Toggle */}
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          className="rounded-lg border border-slate-800 bg-slate-900/70 p-2 text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
+        >
+          {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4 text-blue-500" />}
+        </button>
+
         {/* System Status Badges */}
         <div className="flex items-center gap-2">
           <div

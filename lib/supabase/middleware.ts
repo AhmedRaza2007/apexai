@@ -36,11 +36,21 @@ export async function updateSession(request: NextRequest) {
   } = await supabase.auth.getUser();
 
   const isAuthPage = request.nextUrl.pathname.startsWith('/login') || request.nextUrl.pathname.startsWith('/signup');
-  const isProtectedPath = request.nextUrl.pathname.startsWith('/dashboard') || 
-                          request.nextUrl.pathname.startsWith('/chat') || 
-                          request.nextUrl.pathname.startsWith('/tools') || 
-                          request.nextUrl.pathname.startsWith('/library') || 
-                          request.nextUrl.pathname.startsWith('/automations');
+  const protectedPrefixes = [
+    '/dashboard',
+    '/chat',
+    '/tools',
+    '/library',
+    '/automations',
+    '/reports',
+    '/audio',
+    '/video',
+    '/knowledge',
+    '/train',
+    '/workspace',
+    '/subscription',
+  ];
+  const isProtectedPath = protectedPrefixes.some((p) => request.nextUrl.pathname.startsWith(p));
 
   // If authenticated user visits login/signup, redirect to dashboard
   if (user && isAuthPage) {

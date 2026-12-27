@@ -8,7 +8,7 @@ const rateLimitMap = new Map<string, RateLimitRecord>();
 
 // Clean up expired IP keys periodically to prevent memory leaks
 if (typeof setInterval !== 'undefined') {
-  setInterval(() => {
+  const timer = setInterval(() => {
     const now = Date.now();
     for (const [key, record] of rateLimitMap.entries()) {
       if (now > record.resetTime) {
@@ -16,6 +16,9 @@ if (typeof setInterval !== 'undefined') {
       }
     }
   }, 60000);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref: () => void }).unref();
+  }
 }
 
 export function checkRateLimit(

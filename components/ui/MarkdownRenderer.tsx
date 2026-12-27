@@ -1,16 +1,18 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { Copy, Check } from 'lucide-react';
+import { Copy, Check, PanelRightOpen } from 'lucide-react';
 
 interface MarkdownRendererProps {
   content: string;
   className?: string;
+  onOpenCanvas?: (code: string, language: string) => void;
 }
 
 export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   content,
   className = '',
+  onOpenCanvas,
 }: MarkdownRendererProps) {
   // Parse blocks: code fences, tables, headings, lists, paragraphs (memoized per content)
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
@@ -18,7 +20,7 @@ export const MarkdownRenderer = React.memo(function MarkdownRenderer({
   return (
     <div className={`space-y-3 leading-relaxed text-slate-200 ${className}`}>
       {blocks.map((block, i) => (
-        <BlockItem key={`${block.type}-${i}`} block={block} />
+        <BlockItem key={`${block.type}-${i}`} block={block} onOpenCanvas={onOpenCanvas} />
       ))}
     </div>
   );
@@ -189,10 +191,16 @@ function parseMarkdownBlocks(content: string): Block[] {
   return blocks;
 }
 
-const BlockItem = React.memo(function BlockItem({ block }: { block: Block }) {
+const BlockItem = React.memo(function BlockItem({
+  block,
+  onOpenCanvas,
+}: {
+  block: Block;
+  onOpenCanvas?: (code: string, language: string) => void;
+}) {
   switch (block.type) {
     case 'code':
-      return <CodeBlock language={block.language} code={block.code} />;
+      return <CodeBlock language={block.language} code={block.code} onOpenCanvas={onOpenCanvas} />;
 
     case 'heading': {
       if (block.level === 1) {
@@ -264,7 +272,15 @@ const BlockItem = React.memo(function BlockItem({ block }: { block: Block }) {
   }
 });
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
+function CodeBlock({
+  language,
+  code,
+  onOpenCanvas,
+}: {
+  language: string;
+  code: string;
+  onOpenCanvas?: (code: string, language: string) => void;
+}) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -279,23 +295,36 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
         <span className="font-mono text-[11px] font-medium text-blue-400 uppercase tracking-wider">
           {language}
         </span>
-        <button
-          onClick={handleCopy}
-          aria-label="Copy code block"
-          className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-emerald-400">Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3.5 w-3.5" />
-              <span>Copy code</span>
-            </>
+        <div className="flex items-center gap-1.5">
+          {onOpenCanvas && (
+            <button
+              type="button"
+              onClick={() => onOpenCanvas(code, language)}
+              aria-label="Open code in live Canvas"
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-400 hover:bg-blue-950/60 hover:text-blue-300 transition-colors"
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" />
+              <span>Open in Canvas</span>
+            </button>
           )}
-        </button>
+          <button
+            onClick={handleCopy}
+            aria-label="Copy code block"
+            className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="text-emerald-400">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy code</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
       <pre className="overflow-x-auto p-4 font-mono text-xs text-slate-200 leading-normal">
         <code>{code}</code>

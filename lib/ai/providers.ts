@@ -7,7 +7,7 @@ import { SYSTEM_PROMPTS } from './prompts';
 import {
   detectLanguageAndIntent,
   generateHonestLocalFallback,
-  ConversationalAnalysis,
+  type ConversationalAnalysis,
 } from './conversation-intelligence';
 
 export type AIProvider =

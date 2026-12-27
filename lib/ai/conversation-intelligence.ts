@@ -90,6 +90,15 @@ const ROMAN_URDU_MARKERS = [
   'banao',
   'bna',
   'madad',
+  'ye',
+  'yeh',
+  'woh',
+  'wo',
+  'aap',
+  'tum',
+  'hum',
+  'sab',
+  'kuch',
 ];
 
 const URDU_SCRIPT_REGEX = /[\u0600-\u06FF]/;
@@ -160,7 +169,7 @@ export function detectLanguageAndIntent(rawText: string): ConversationalAnalysis
 
   // 3. Greeting & Casual Detection (English, Roman Urdu, Urdu, Hindi)
   const isGreeting =
-    /^(hi|hello|hey|heya|yo|salam|assalam|assalamualaikum|aoa|namaste|good\s+(morning|afternoon|evening)|kya\s+haal|kaise\s+ho|kesay\s+ho|subah\s+bakhair|hello\s+bhai|hi\s+bhai)[!.,?\s]*$/i.test(
+    /^(hi(\s+there|\s+bhai)?|hello(\s+there|\s+bhai)?|hey(\s+there|\s+bhai)?|heya|yo|salam|assalam|assalamualaikum|aoa|namaste|good\s+(morning|afternoon|evening)|kya\s+haal|kaise\s+ho|kesay\s+ho|subah\s+bakhair)[!.,?\s]*$/i.test(
       normalizedQuery
     );
 

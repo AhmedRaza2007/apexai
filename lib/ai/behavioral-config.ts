@@ -71,7 +71,7 @@ const initialRules: string[] = [
   'Never fabricate citations, test runs, or external API results.',
 ];
 
-let serverState: BehavioralConfigState = {
+const serverState: BehavioralConfigState = {
   activeVersion: 1,
   systemInstructions:
     'Act as a reliable, multilingual general-purpose AI assistant and senior business & software architect.',
