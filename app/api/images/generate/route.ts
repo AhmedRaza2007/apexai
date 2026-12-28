@@ -2,14 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isOpenAIConfigured } from '@/lib/ai/providers';
 import { checkRateLimit, sanitizeText } from '@/lib/security';
 import { recordAuditLog } from '@/lib/audit';
+import { requireAuthIfConfigured } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'anonymous';
-    const rl = checkRateLimit(`image-gen-${ip}`, 10, 60000);
+    const rlKey = auth.isLocalMode ? `image-gen-${ip}` : `image-gen-${auth.userId}`;
+    const rl = checkRateLimit(rlKey, 10, 60000);
     if (!rl.allowed) {
       return NextResponse.json({ error: `Image generation rate limit reached. Wait ${rl.resetInSec}s.` }, { status: 429 });
     }
@@ -63,7 +70,7 @@ export async function POST(req: NextRequest) {
     }
 
     await recordAuditLog({
-      userId: 'image-gen',
+      userId: auth.userId,
       action: 'image_generation',
       model: 'dall-e-3',
       provider: 'openai',

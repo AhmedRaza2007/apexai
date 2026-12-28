@@ -22,7 +22,11 @@ import {
   buildIntelligentSystemPrompt,
   detectLanguageAndIntent,
 } from '@/lib/ai/conversation-intelligence';
-import { getBehavioralConfig } from '@/lib/ai/behavioral-config';
+import {
+  getBehavioralConfig,
+  hydrateBehavioralConfig,
+  type BehavioralExample,
+} from '@/lib/ai/behavioral-config';
 import {
   compactConversationMessages,
   retrieveRelevantMemories,
@@ -217,7 +221,26 @@ export async function POST(req: NextRequest) {
 
     // 6. Language, Intent, Behavioral Config, & Memory Compaction
     const analysis = detectLanguageAndIntent(lastUserText);
-    const behavioralCfg = getBehavioralConfig();
+    if (userId && supabaseClient) {
+      try {
+        const { data: cfgRow } = await supabaseClient
+          .from('behavioral_configs')
+          .select('version, system_instructions, rules, examples')
+          .eq('user_id', userId)
+          .order('version', { ascending: false })
+          .limit(1)
+          .single();
+        if (cfgRow) {
+          hydrateBehavioralConfig(userId, {
+            activeVersion: cfgRow.version,
+            systemInstructions: cfgRow.system_instructions,
+            customRules: Array.isArray(cfgRow.rules) ? cfgRow.rules.map(String) : [],
+            examples: Array.isArray(cfgRow.examples) ? (cfgRow.examples as BehavioralExample[]) : [],
+          });
+        }
+      } catch {}
+    }
+    const behavioralCfg = getBehavioralConfig(userId || 'default');
 
     const activeMemoriesPool: UserMemoryRecord[] =
       userId && dbMemories.length > 0

@@ -2,14 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checkRateLimit, sanitizeText } from '@/lib/security';
 import { isOpenAIConfigured } from '@/lib/ai/providers';
 import { recordAuditLog } from '@/lib/audit';
+import { requireAuthIfConfigured } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'anonymous';
-    const rateLimit = checkRateLimit(`audio-speak-${ip}`, 20, 60000);
+    const rlKey = auth.isLocalMode ? `audio-speak-${ip}` : `audio-speak-${auth.userId}`;
+    const rateLimit = checkRateLimit(rlKey, 20, 60000);
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: `Speech synthesis limit reached. Please wait ${rateLimit.resetInSec}s.` },
@@ -61,7 +68,7 @@ export async function POST(req: NextRequest) {
     }
 
     await recordAuditLog({
-      userId: 'audio-speak',
+      userId: auth.userId,
       action: 'audio_speak',
       model: 'tts-1',
       provider: 'openai',

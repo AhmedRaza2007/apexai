@@ -3,14 +3,21 @@ import { checkRateLimit } from '@/lib/security';
 import { AudioTranscriptResult } from '@/lib/ai/audio';
 import { dispatchInferenceOnce, getRecommendedAvailableModelId, isOpenAIConfigured } from '@/lib/ai/providers';
 import { recordAuditLog } from '@/lib/audit';
+import { requireAuthIfConfigured } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
     const ip = req.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'anonymous';
-    const rateLimit = checkRateLimit(`audio-transcribe-${ip}`, 15, 60000);
+    const rlKey = auth.isLocalMode ? `audio-transcribe-${ip}` : `audio-transcribe-${auth.userId}`;
+    const rateLimit = checkRateLimit(rlKey, 15, 60000);
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: `Transcription rate limit reached. Please wait ${rateLimit.resetInSec}s.` },
@@ -96,7 +103,7 @@ export async function POST(req: NextRequest) {
     }
 
     await recordAuditLog({
-      userId: 'audio-transcribe',
+      userId: auth.userId,
       action: 'audio_transcribe',
       model: 'whisper-1',
       provider: 'openai',

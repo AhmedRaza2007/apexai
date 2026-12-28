@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   addBehavioralExample,
   addBehavioralRule,
+  BehavioralConfigState,
+  BehavioralExample,
   deleteBehavioralExample,
   deleteBehavioralRule,
   evaluateResponseQuality,
   ExampleCategory,
   exportOpenAIJsonl,
   getBehavioralConfig,
+  hydrateBehavioralConfig,
   importBehavioralExamples,
   restoreBehavioralVersion,
   updateBehavioralExample,
@@ -16,6 +19,7 @@ import {
 import { sanitizeText } from '@/lib/security';
 import { dispatchInferenceOnce, isOpenAIConfigured } from '@/lib/ai/providers';
 import { buildIntelligentSystemPrompt, detectLanguageAndIntent } from '@/lib/ai/conversation-intelligence';
+import { requireAuthIfConfigured, type ServerAuthResult } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,10 +34,78 @@ const VALID_CATEGORIES: ExampleCategory[] = [
   'strategy',
 ];
 
+async function loadUserBehavioralConfig(
+  auth: Extract<ServerAuthResult, { authorized: true }>
+): Promise<BehavioralConfigState> {
+  if (!auth.supabase || auth.isLocalMode) {
+    return getBehavioralConfig(auth.userId);
+  }
+
+  try {
+    const { data } = await auth.supabase
+      .from('behavioral_configs')
+      .select('version, label, system_instructions, rules, examples, created_at')
+      .eq('user_id', auth.userId)
+      .order('version', { ascending: false })
+      .limit(20);
+
+    if (Array.isArray(data) && data.length > 0) {
+      const latest = data[0];
+      return hydrateBehavioralConfig(auth.userId, {
+        activeVersion: latest.version,
+        systemInstructions: latest.system_instructions,
+        customRules: Array.isArray(latest.rules) ? latest.rules.map(String) : [],
+        examples: Array.isArray(latest.examples) ? (latest.examples as BehavioralExample[]) : [],
+        versions: data.map((row) => ({
+          version: row.version,
+          label: row.label,
+          systemInstructions: row.system_instructions,
+          rulesCount: Array.isArray(row.rules) ? row.rules.length : 0,
+          examplesCount: Array.isArray(row.examples) ? row.examples.length : 0,
+          rules: Array.isArray(row.rules) ? row.rules.map(String) : [],
+          examples: Array.isArray(row.examples) ? (row.examples as BehavioralExample[]) : [],
+          createdAt: row.created_at,
+        })),
+      });
+    }
+  } catch {
+    // Table may not exist yet before running migrations
+  }
+
+  return getBehavioralConfig(auth.userId);
+}
+
+async function persistUserBehavioralConfig(
+  auth: Extract<ServerAuthResult, { authorized: true }>,
+  state: BehavioralConfigState,
+  label: string
+): Promise<void> {
+  if (!auth.supabase || auth.isLocalMode) return;
+  try {
+    await auth.supabase.from('behavioral_configs').insert({
+      user_id: auth.userId,
+      version: state.activeVersion,
+      label,
+      system_instructions: state.systemInstructions,
+      rules: state.customRules,
+      examples: state.examples,
+      is_active: true,
+    });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
 export async function GET(req: NextRequest) {
+  const auth = await requireAuthIfConfigured();
+  if (!auth.authorized) {
+    return auth.response;
+  }
+
+  const state = await loadUserBehavioralConfig(auth);
   const { searchParams } = new URL(req.url);
   if (searchParams.get('format') === 'jsonl') {
-    const jsonl = exportOpenAIJsonl();
+    const jsonl = exportOpenAIJsonl(auth.userId);
     return new Response(jsonl, {
       headers: {
         'Content-Type': 'application/jsonl',
@@ -42,7 +114,6 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const state = getBehavioralConfig();
   return NextResponse.json({
     success: true,
     mode: 'behavioral-configuration-and-few-shot',
@@ -56,6 +127,13 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
+    await loadUserBehavioralConfig(auth);
+
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ error: 'Invalid JSON request payload.' }, { status: 400 });
@@ -68,7 +146,8 @@ export async function POST(req: NextRequest) {
       if (!instructions) {
         return NextResponse.json({ error: 'System instructions cannot be empty.' }, { status: 400 });
       }
-      const config = updateSystemInstructions(instructions);
+      const config = updateSystemInstructions(instructions, auth.userId);
+      await persistUserBehavioralConfig(auth, config, 'Updated System Instructions');
       return NextResponse.json({ success: true, config });
     }
 
@@ -77,16 +156,18 @@ export async function POST(req: NextRequest) {
       if (!rule) {
         return NextResponse.json({ error: 'Please provide a non-empty behavioral rule.' }, { status: 400 });
       }
-      const config = addBehavioralRule(rule);
+      const config = addBehavioralRule(rule, auth.userId);
+      await persistUserBehavioralConfig(auth, config, 'Added Behavioral Rule');
       return NextResponse.json({ success: true, config });
     }
 
     if (type === 'restore') {
       const ver = Number(body.version);
-      const restored = restoreBehavioralVersion(ver);
+      const restored = restoreBehavioralVersion(ver, auth.userId);
       if (!restored) {
         return NextResponse.json({ error: `Version v${ver} not found.` }, { status: 404 });
       }
+      await persistUserBehavioralConfig(auth, restored, `Restored from v${ver}`);
       return NextResponse.json({ success: true, config: restored });
     }
 
@@ -99,9 +180,14 @@ export async function POST(req: NextRequest) {
           category: it?.category,
           prompt: sanitizeText(it?.prompt || '', 4000),
           completion: sanitizeText(it?.completion || '', 12000),
-        }))
+        })),
+        auth.userId
       );
-      return NextResponse.json({ success: true, importedCount: count, config: getBehavioralConfig() });
+      const config = getBehavioralConfig(auth.userId);
+      if (count > 0) {
+        await persistUserBehavioralConfig(auth, config, `Imported ${count} dataset examples`);
+      }
+      return NextResponse.json({ success: true, importedCount: count, config });
     }
 
     if (type === 'compare') {
@@ -112,7 +198,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Playground prompt is required.' }, { status: 400 });
       }
 
-      const cfg = getBehavioralConfig();
+      const cfg = getBehavioralConfig(auth.userId);
       const analysis = detectLanguageAndIntent(testPrompt);
       const systemPrompt = buildIntelligentSystemPrompt({
         analysis,
@@ -149,7 +235,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Add or Edit example
     const prompt = sanitizeText(body.prompt || '', 5000);
     const completion = sanitizeText(body.completion || '', 15000);
     if (!prompt || !completion) {
@@ -159,15 +244,19 @@ export async function POST(req: NextRequest) {
     const cat = VALID_CATEGORIES.includes(body.category) ? (body.category as ExampleCategory) : 'general';
 
     if (type === 'edit_example' && body.id) {
-      const updated = updateBehavioralExample(String(body.id), cat, prompt, completion);
+      const updated = updateBehavioralExample(String(body.id), cat, prompt, completion, auth.userId);
       if (!updated) {
         return NextResponse.json({ error: 'Example not found.' }, { status: 404 });
       }
-      return NextResponse.json({ success: true, example: updated, config: getBehavioralConfig() });
+      const config = getBehavioralConfig(auth.userId);
+      await persistUserBehavioralConfig(auth, config, `Edited example ${String(body.id).slice(0, 8)}`);
+      return NextResponse.json({ success: true, example: updated, config });
     }
 
-    const created = addBehavioralExample(cat, prompt, completion);
-    return NextResponse.json({ success: true, example: created, config: getBehavioralConfig() });
+    const created = addBehavioralExample(cat, prompt, completion, auth.userId);
+    const config = getBehavioralConfig(auth.userId);
+    await persistUserBehavioralConfig(auth, config, `Added ${cat} few-shot example`);
+    return NextResponse.json({ success: true, example: created, config });
   } catch (err: unknown) {
     return NextResponse.json({ error: (err as Error).message || 'Operation failed.' }, { status: 500 });
   }
@@ -175,12 +264,19 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
+    await loadUserBehavioralConfig(auth);
     const { searchParams } = new URL(req.url);
     const id = searchParams.get('id');
     const ruleIndex = searchParams.get('ruleIndex');
 
     if (ruleIndex !== null) {
-      const config = deleteBehavioralRule(Number(ruleIndex));
+      const config = deleteBehavioralRule(Number(ruleIndex), auth.userId);
+      await persistUserBehavioralConfig(auth, config, 'Removed Behavioral Rule');
       return NextResponse.json({ success: true, config });
     }
 
@@ -188,7 +284,8 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Missing id or ruleIndex parameter.' }, { status: 400 });
     }
 
-    const config = deleteBehavioralExample(id);
+    const config = deleteBehavioralExample(id, auth.userId);
+    await persistUserBehavioralConfig(auth, config, 'Deleted few-shot example');
     return NextResponse.json({ success: true, config });
   } catch (err: unknown) {
     return NextResponse.json({ error: (err as Error).message || 'Delete failed.' }, { status: 500 });

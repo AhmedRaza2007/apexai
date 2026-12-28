@@ -88,14 +88,14 @@ export default function VideoStudioPage() {
 
     setErrorNotice(null);
 
-    // Verify user has sufficient credits
-    const deduction = deductVideoCredits(requiredCredits);
-    if (!deduction.success) {
-      setErrorNotice(deduction.error || 'Insufficient video credits. Please upgrade your subscription.');
+    // Check credit balance upfront without deducting before server confirmation
+    if (creditBalance < requiredCredits) {
+      setErrorNotice(
+        `Insufficient video credits. You need ${requiredCredits} credits, but have ${creditBalance} remaining. Upgrade to Pro or Business for more credits.`
+      );
       return;
     }
 
-    setCreditBalance(deduction.remaining);
     setIsGenerating(true);
     setGenerationStep(1);
 
@@ -129,6 +129,9 @@ export default function VideoStudioPage() {
       if (!response.ok) {
         throw new Error(data.error || 'Failed to render video.');
       }
+
+      const deduction = deductVideoCredits(requiredCredits);
+      setCreditBalance(deduction.remaining);
 
       const project: VideoProject = data.project;
       setActiveProject(project);

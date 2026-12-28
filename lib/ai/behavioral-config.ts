@@ -1,6 +1,7 @@
-// ApexAI Behavioral Configuration, Few-Shot Guidance & Real Evaluation Engine (Phase 6)
+// ApexAI Behavioral Configuration, Few-Shot Guidance & Real Evaluation Engine (Phase 6 + Phase 3 Per-User Isolation)
 // Explicitly separates System Instructions, Behavioral Rules, Few-Shot Examples, RAG, and Provider Fine-Tuning.
 // NEVER fakes neural training epochs, alignment percentages, or weight updates.
+// Strictly scoped by userScopeKey so user behavioral rules/examples never leak across tenants.
 
 export type ExampleCategory = 'general' | 'coding' | 'email' | 'social' | 'product' | 'summary' | 'strategy';
 
@@ -71,79 +72,133 @@ const initialRules: string[] = [
   'Never fabricate citations, test runs, or external API results.',
 ];
 
-const serverState: BehavioralConfigState = {
-  activeVersion: 1,
-  systemInstructions:
-    'Act as a reliable, multilingual general-purpose AI assistant and senior business & software architect.',
-  customRules: [...initialRules],
-  examples: [...initialExamples],
-  versions: [
-    {
-      version: 1,
-      label: 'Initial Baseline Config',
-      systemInstructions:
-        'Act as a reliable, multilingual general-purpose AI assistant and senior business & software architect.',
-      rulesCount: initialRules.length,
-      examplesCount: initialExamples.length,
-      rules: [...initialRules],
-      examples: [...initialExamples],
-      createdAt: new Date().toISOString(),
-    },
-  ],
-  updatedAt: new Date().toISOString(),
-};
+const scopedStates = new Map<string, BehavioralConfigState>();
 
-export function getBehavioralConfig(): BehavioralConfigState {
-  return serverState;
+function normalizeScopeKey(userId?: string): string {
+  const clean = (userId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return clean || 'default';
 }
 
-function snapshotVersion(label: string) {
-  const nextVer = serverState.versions.length > 0 ? serverState.versions[0].version + 1 : 1;
-  serverState.activeVersion = nextVer;
-  serverState.updatedAt = new Date().toISOString();
-  serverState.versions.unshift({
+function createInitialState(): BehavioralConfigState {
+  const now = new Date().toISOString();
+  const baseInstructions =
+    'Act as a reliable, multilingual general-purpose AI assistant and senior business & software architect.';
+  const rulesCopy = [...initialRules];
+  const examplesCopy = initialExamples.map((e) => ({ ...e }));
+
+  return {
+    activeVersion: 1,
+    systemInstructions: baseInstructions,
+    customRules: rulesCopy,
+    examples: examplesCopy,
+    versions: [
+      {
+        version: 1,
+        label: 'Initial Baseline Config',
+        systemInstructions: baseInstructions,
+        rulesCount: rulesCopy.length,
+        examplesCount: examplesCopy.length,
+        rules: [...rulesCopy],
+        examples: examplesCopy.map((e) => ({ ...e })),
+        createdAt: now,
+      },
+    ],
+    updatedAt: now,
+  };
+}
+
+export function getBehavioralConfig(userId?: string): BehavioralConfigState {
+  const key = normalizeScopeKey(userId);
+  let state = scopedStates.get(key);
+  if (!state) {
+    state = createInitialState();
+    scopedStates.set(key, state);
+  }
+  return state;
+}
+
+export function hydrateBehavioralConfig(
+  userId: string,
+  partial: {
+    activeVersion?: number;
+    systemInstructions?: string;
+    customRules?: string[];
+    examples?: BehavioralExample[];
+    versions?: BehavioralVersion[];
+  }
+): BehavioralConfigState {
+  const state = getBehavioralConfig(userId);
+  if (typeof partial.systemInstructions === 'string' && partial.systemInstructions.trim()) {
+    state.systemInstructions = partial.systemInstructions.trim();
+  }
+  if (Array.isArray(partial.customRules)) {
+    state.customRules = partial.customRules.map(String);
+  }
+  if (Array.isArray(partial.examples)) {
+    state.examples = partial.examples;
+  }
+  if (Array.isArray(partial.versions) && partial.versions.length > 0) {
+    state.versions = partial.versions.slice(0, 20);
+  }
+  if (typeof partial.activeVersion === 'number' && partial.activeVersion > 0) {
+    state.activeVersion = partial.activeVersion;
+  }
+  state.updatedAt = new Date().toISOString();
+  return state;
+}
+
+function snapshotVersion(state: BehavioralConfigState, label: string) {
+  const nextVer = state.versions.length > 0 ? state.versions[0].version + 1 : 1;
+  state.activeVersion = nextVer;
+  state.updatedAt = new Date().toISOString();
+  state.versions.unshift({
     version: nextVer,
     label,
-    systemInstructions: serverState.systemInstructions,
-    rulesCount: serverState.customRules.length,
-    examplesCount: serverState.examples.length,
-    rules: [...serverState.customRules],
-    examples: serverState.examples.map((e) => ({ ...e })),
-    createdAt: serverState.updatedAt,
+    systemInstructions: state.systemInstructions,
+    rulesCount: state.customRules.length,
+    examplesCount: state.examples.length,
+    rules: [...state.customRules],
+    examples: state.examples.map((e) => ({ ...e })),
+    createdAt: state.updatedAt,
   });
-  if (serverState.versions.length > 20) {
-    serverState.versions.length = 20;
+  if (state.versions.length > 20) {
+    state.versions.length = 20;
   }
 }
 
-export function updateSystemInstructions(instructions: string): BehavioralConfigState {
-  serverState.systemInstructions = instructions.trim();
-  snapshotVersion('Updated System Instructions');
-  return serverState;
+export function updateSystemInstructions(instructions: string, userId?: string): BehavioralConfigState {
+  const state = getBehavioralConfig(userId);
+  state.systemInstructions = instructions.trim();
+  snapshotVersion(state, 'Updated System Instructions');
+  return state;
 }
 
-export function addBehavioralRule(rule: string): BehavioralConfigState {
+export function addBehavioralRule(rule: string, userId?: string): BehavioralConfigState {
+  const state = getBehavioralConfig(userId);
   const clean = rule.trim();
-  if (clean && !serverState.customRules.includes(clean)) {
-    serverState.customRules = [...serverState.customRules, clean];
-    snapshotVersion('Added Behavioral Rule');
+  if (clean && !state.customRules.includes(clean)) {
+    state.customRules = [...state.customRules, clean];
+    snapshotVersion(state, 'Added Behavioral Rule');
   }
-  return serverState;
+  return state;
 }
 
-export function deleteBehavioralRule(index: number): BehavioralConfigState {
-  if (index >= 0 && index < serverState.customRules.length) {
-    serverState.customRules = serverState.customRules.filter((_, i) => i !== index);
-    snapshotVersion('Removed Behavioral Rule');
+export function deleteBehavioralRule(index: number, userId?: string): BehavioralConfigState {
+  const state = getBehavioralConfig(userId);
+  if (index >= 0 && index < state.customRules.length) {
+    state.customRules = state.customRules.filter((_, i) => i !== index);
+    snapshotVersion(state, 'Removed Behavioral Rule');
   }
-  return serverState;
+  return state;
 }
 
 export function addBehavioralExample(
   category: ExampleCategory,
   prompt: string,
-  completion: string
+  completion: string,
+  userId?: string
 ): BehavioralExample {
+  const state = getBehavioralConfig(userId);
   const now = new Date().toISOString();
   const item: BehavioralExample = {
     id: `ex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -153,8 +208,8 @@ export function addBehavioralExample(
     createdAt: now,
     updatedAt: now,
   };
-  serverState.examples = [item, ...serverState.examples];
-  snapshotVersion(`Added ${category} few-shot example`);
+  state.examples = [item, ...state.examples];
+  snapshotVersion(state, `Added ${category} few-shot example`);
   return item;
 }
 
@@ -162,9 +217,11 @@ export function updateBehavioralExample(
   id: string,
   category: ExampleCategory,
   prompt: string,
-  completion: string
+  completion: string,
+  userId?: string
 ): BehavioralExample | null {
-  const target = serverState.examples.find((e) => e.id === id);
+  const state = getBehavioralConfig(userId);
+  const target = state.examples.find((e) => e.id === id);
   if (!target) return null;
 
   const updated: BehavioralExample = {
@@ -175,31 +232,35 @@ export function updateBehavioralExample(
     updatedAt: new Date().toISOString(),
   };
 
-  serverState.examples = serverState.examples.map((e) => (e.id === id ? updated : e));
-  snapshotVersion(`Edited example ${id.slice(0, 8)}`);
+  state.examples = state.examples.map((e) => (e.id === id ? updated : e));
+  snapshotVersion(state, `Edited example ${id.slice(0, 8)}`);
   return updated;
 }
 
-export function deleteBehavioralExample(id: string): BehavioralConfigState {
-  serverState.examples = serverState.examples.filter((e) => e.id !== id);
-  snapshotVersion('Deleted few-shot example');
-  return serverState;
+export function deleteBehavioralExample(id: string, userId?: string): BehavioralConfigState {
+  const state = getBehavioralConfig(userId);
+  state.examples = state.examples.filter((e) => e.id !== id);
+  snapshotVersion(state, 'Deleted few-shot example');
+  return state;
 }
 
-export function restoreBehavioralVersion(versionNumber: number): BehavioralConfigState | null {
-  const target = serverState.versions.find((v) => v.version === versionNumber);
+export function restoreBehavioralVersion(versionNumber: number, userId?: string): BehavioralConfigState | null {
+  const state = getBehavioralConfig(userId);
+  const target = state.versions.find((v) => v.version === versionNumber);
   if (!target) return null;
 
-  serverState.systemInstructions = target.systemInstructions;
-  serverState.customRules = [...target.rules];
-  serverState.examples = target.examples.map((e) => ({ ...e }));
-  snapshotVersion(`Restored from v${versionNumber}`);
-  return serverState;
+  state.systemInstructions = target.systemInstructions;
+  state.customRules = [...target.rules];
+  state.examples = target.examples.map((e) => ({ ...e }));
+  snapshotVersion(state, `Restored from v${versionNumber}`);
+  return state;
 }
 
 export function importBehavioralExamples(
-  items: Array<{ category?: string; prompt: string; completion: string }>
+  items: Array<{ category?: string; prompt: string; completion: string }>,
+  userId?: string
 ): number {
+  const state = getBehavioralConfig(userId);
   const validCategories: ExampleCategory[] = [
     'general',
     'coding',
@@ -230,18 +291,19 @@ export function importBehavioralExamples(
   }
 
   if (imported > 0) {
-    serverState.examples = [...newEntries, ...serverState.examples];
-    snapshotVersion(`Imported ${imported} dataset examples`);
+    state.examples = [...newEntries, ...state.examples];
+    snapshotVersion(state, `Imported ${imported} dataset examples`);
   }
   return imported;
 }
 
-export function exportOpenAIJsonl(): string {
-  return serverState.examples
+export function exportOpenAIJsonl(userId?: string): string {
+  const state = getBehavioralConfig(userId);
+  return state.examples
     .map((ex) =>
       JSON.stringify({
         messages: [
-          { role: 'system', content: serverState.systemInstructions },
+          { role: 'system', content: state.systemInstructions },
           { role: 'user', content: ex.prompt },
           { role: 'assistant', content: ex.completion },
         ],

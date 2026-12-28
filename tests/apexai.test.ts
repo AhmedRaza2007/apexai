@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 
 import {
   detectLanguageAndIntent,
@@ -35,6 +36,7 @@ import {
   getBehavioralConfig,
   restoreBehavioralVersion,
   updateBehavioralExample,
+  updateSystemInstructions,
 } from '../lib/ai/behavioral-config';
 import {
   checkRateLimit,
@@ -45,6 +47,7 @@ import {
   validateUploadedFileMeta,
 } from '../lib/security';
 import { searchWebIntelligence } from '../lib/ai/web-search';
+import { verifyLemonSqueezySignature, verifyStripeSignature } from '../lib/webhook-security';
 
 test('1-5. Multilingual & Follow-Up Intent Intelligence (English, Roman Urdu, Urdu, Hindi)', () => {
   const enGreet = detectLanguageAndIntent('Hi there!');
@@ -245,4 +248,37 @@ test('14. Behavioral Config Studio: CRUD, Versioning, Export & Real Evaluation (
   deleteBehavioralExample(added.id);
   const restored = restoreBehavioralVersion(vStart);
   assert.ok(restored);
+});
+
+test('15. Phase 3 Security: Webhook HMAC Signatures & Per-User Behavioral Isolation', () => {
+  const payload = JSON.stringify({ meta: { event_name: 'subscription_created' }, data: { id: 'sub_123' } });
+  const lsSecret = 'test_ls_webhook_secret_key';
+  const validLsSig = crypto.createHmac('sha256', lsSecret).update(payload, 'utf8').digest('hex');
+
+  assert.equal(verifyLemonSqueezySignature(payload, validLsSig, lsSecret), true);
+  assert.equal(verifyLemonSqueezySignature(`${payload} `, validLsSig, lsSecret), false);
+  assert.equal(verifyLemonSqueezySignature(payload, 'deadbeef', lsSecret), false);
+  assert.equal(verifyLemonSqueezySignature(payload, validLsSig, undefined), false);
+
+  const stripeSecret = 'whsec_test_secret_123';
+  const nowSec = 1700000000;
+  const stripeSigHex = crypto
+    .createHmac('sha256', stripeSecret)
+    .update(`${nowSec}.${payload}`, 'utf8')
+    .digest('hex');
+  const stripeHeader = `t=${nowSec},v1=${stripeSigHex}`;
+
+  assert.equal(verifyStripeSignature(payload, stripeHeader, stripeSecret, 300, nowSec + 10), true);
+  assert.equal(verifyStripeSignature(payload, stripeHeader, stripeSecret, 300, nowSec + 600), false);
+  assert.equal(verifyStripeSignature(`${payload}!`, stripeHeader, stripeSecret, 300, nowSec + 10), false);
+
+  // Per-user behavioral isolation
+  updateSystemInstructions('User Alpha strict compliance mode', 'tenant-alpha');
+  addBehavioralRule('Alpha only rule', 'tenant-alpha');
+  const alphaCfg = getBehavioralConfig('tenant-alpha');
+  const betaCfg = getBehavioralConfig('tenant-beta');
+  assert.equal(alphaCfg.systemInstructions, 'User Alpha strict compliance mode');
+  assert.ok(alphaCfg.customRules.includes('Alpha only rule'));
+  assert.notEqual(betaCfg.systemInstructions, 'User Alpha strict compliance mode');
+  assert.equal(betaCfg.customRules.includes('Alpha only rule'), false);
 });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { SUBSCRIPTION_PLANS, SubscriptionTier, BillingInterval } from '@/lib/subscription';
-import { createClient } from '@/lib/supabase/server';
+import { requireAuthIfConfigured } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -34,19 +34,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Check user session
-    let userId = 'user_' + Math.random().toString(36).slice(2, 9);
-    let userEmail = 'user@example.com';
-    try {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        userId = user.id;
-        userEmail = user.email || userEmail;
-      }
-    } catch {}
+    // Verify user session strictly when Supabase auth is active
+    const auth = await requireAuthIfConfigured();
+    if (!auth.authorized) {
+      return auth.response;
+    }
+
+    const userId = auth.userId;
+    const userEmail = auth.userEmail || 'user@example.com';
 
     const amount = interval === 'year' ? plan.priceYearly : plan.priceMonthly;
 
@@ -169,8 +164,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Developer / Sandbox Activation Mode
-    // Allows immediate testing of the full subscription lifecycle with explicit sandbox disclaimer
+    // Developer / Sandbox Activation Mode (disabled in production unless explicitly opted in)
+    const isProduction = process.env.NODE_ENV === 'production';
+    const allowSandboxInProd = process.env.ALLOW_SANDBOX_CHECKOUT === 'true';
+    if (isProduction && !allowSandboxInProd) {
+      return NextResponse.json(
+        {
+          error:
+            'No live payment gateway (Lemon Squeezy or Stripe) is configured on the server. Configure checkout credentials before accepting paid upgrades in production.',
+          requiresConfiguration: true,
+        },
+        { status: 503 }
+      );
+    }
+
     const sessionId = `sbx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const checkoutUrl = `/subscription?session_id=${sessionId}&status=success&tier=${tier}&interval=${interval}&provider=sandbox&amount=${amount}`;
 

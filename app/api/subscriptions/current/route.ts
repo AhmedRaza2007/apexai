@@ -1,48 +1,62 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextResponse } from 'next/server';
+import { createClient, isSupabaseConfigured } from '@/lib/supabase/server';
 import { SUBSCRIPTION_PLANS, SubscriptionTier } from '@/lib/subscription';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
+    let authenticated = false;
     let userId = 'guest-user';
     let tier: SubscriptionTier = 'free';
     let interval: 'month' | 'year' = 'month';
-    let videoCredits = 0;
-    let dailyMessagesUsed = 0;
+    let videoCredits = SUBSCRIPTION_PLANS.free.videoCreditsMonthly;
+    let audioMinutes = SUBSCRIPTION_PLANS.free.audioMinutesMonthly;
     let status = 'active';
+    let invoices: Array<Record<string, unknown>> = [];
 
-    try {
-      const supabase = await createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+    if (isSupabaseConfigured()) {
+      try {
+        const supabase = await createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
 
-      if (user) {
-        userId = user.id;
-        // Check subscriptions table in Supabase if exists
-        const { data: subData } = await supabase
-          .from('subscriptions')
-          .select('*')
-          .eq('user_id', user.id)
-          .single();
+        if (user) {
+          authenticated = true;
+          userId = user.id;
 
-        if (subData) {
-          tier = subData.tier || 'free';
-          interval = subData.interval || 'month';
-          status = subData.status || 'active';
-          videoCredits = subData.video_credits ?? (tier === 'pro' ? 50 : tier === 'business' ? 200 : 0);
+          const [subRes, payRes] = await Promise.all([
+            supabase.from('subscriptions').select('*').eq('user_id', user.id).single(),
+            supabase
+              .from('payment_events')
+              .select('id, provider, tier, interval, amount_cents, currency, status, created_at')
+              .eq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(20),
+          ]);
+
+          if (subRes.data) {
+            tier = (subRes.data.tier as SubscriptionTier) || 'free';
+            interval = (subRes.data.interval as 'month' | 'year') || 'month';
+            status = subRes.data.status || 'active';
+            videoCredits = subRes.data.video_credits ?? SUBSCRIPTION_PLANS[tier].videoCreditsMonthly;
+            audioMinutes = subRes.data.audio_minutes ?? SUBSCRIPTION_PLANS[tier].audioMinutesMonthly;
+          }
+          if (Array.isArray(payRes.data)) {
+            invoices = payRes.data;
+          }
         }
+      } catch {
+        // Fallback safely if tables have not been migrated yet
       }
-    } catch {
-      // In local mode without Supabase
     }
 
     const plan = SUBSCRIPTION_PLANS[tier];
 
     return NextResponse.json({
+      authenticated,
       subscription: {
         userId,
         tier,
@@ -50,15 +64,17 @@ export async function GET(req: NextRequest) {
         status,
         planName: plan.name,
         dailyMessageLimit: plan.dailyMessageLimit,
-        dailyMessagesUsed,
+        dailyMessagesUsed: 0,
         videoCreditsBalance: videoCredits,
+        audioMinutesBalance: audioMinutes,
         allowedModelTiers: plan.allowedModelTiers,
       },
+      invoices,
       providers: {
         lemonSqueezy: Boolean(process.env.LEMON_SQUEEZY_API_KEY?.trim()),
         stripe: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
         paddle: Boolean(process.env.PADDLE_API_KEY?.trim()),
-        sandboxActive: true,
+        sandboxActive: process.env.NODE_ENV !== 'production' || process.env.ALLOW_SANDBOX_CHECKOUT === 'true',
       },
       timestamp: new Date().toISOString(),
     });
