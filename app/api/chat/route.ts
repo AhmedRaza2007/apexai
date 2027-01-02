@@ -11,12 +11,12 @@ import {
 } from '@/lib/security';
 import {
   ChatMessagePayload,
-  dispatchStreamInference,
   estimateTokenCount,
   getModelDescriptor,
   getRecommendedAvailableModelId,
   isAnyExternalLLMConfigured,
 } from '@/lib/ai/providers';
+import { executeIntelligenceTurn } from '@/lib/ai/engine';
 import { searchWebIntelligence, WebSearchResult } from '@/lib/ai/web-search';
 import {
   buildIntelligentSystemPrompt,
@@ -298,18 +298,21 @@ export async function POST(req: NextRequest) {
       webSearchOfflineReason,
     });
 
-    // 10. Dispatch Multi-Provider Streaming Inference
-    const dispatchResult = await dispatchStreamInference(
-      recentMessages,
-      targetModel,
-      req.signal,
+    // 10. Dispatch Centralized Intelligence Engine (task classification + smart routing + circuit-aware fallback)
+    const dispatchResult = await executeIntelligenceTurn({
+      messages: recentMessages,
+      requestedModelId: targetModel,
       systemPrompt,
-      {
-        analysis,
+      abortSignal: req.signal,
+      hasImages: imageDataUrls.length > 0,
+      hasAttachments: Boolean(attachedDocContext),
+      hasWebSearch: Boolean(webSearch),
+      analysis,
+      fallbackContext: {
         knowledgeContext: combinedKnowledge || undefined,
         webSearchSummary: webSearchSummary || undefined,
-      }
-    );
+      },
+    });
 
     const descriptor = getModelDescriptor(dispatchResult.modelUsed);
     const visionStatus =
@@ -390,6 +393,9 @@ export async function POST(req: NextRequest) {
         'X-Fallback-Reason': dispatchResult.fallbackReason
           ? encodeURIComponent(dispatchResult.fallbackReason.slice(0, 180))
           : '',
+        'X-Routing-Mode': dispatchResult.routingMode,
+        'X-Task-Complexity': dispatchResult.classification.complexity,
+        'X-Task-Capability': dispatchResult.classification.capability,
         'X-Web-Status': webStatus,
         'X-Web-Sources': compactCitations.length > 0 ? encodeURIComponent(JSON.stringify(compactCitations)) : '',
         'X-Vision-Status': visionStatus,

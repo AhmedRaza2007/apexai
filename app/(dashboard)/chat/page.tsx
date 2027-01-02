@@ -418,7 +418,7 @@ export default function ChatPage() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [conversations, setConversations] = useState<LocalConversation[]>([]);
   const [visibleThreadsCount, setVisibleThreadsCount] = useState(15);
-  const [model, setModel] = useState('gemini-2.0-flash');
+  const [model, setModel] = useState('auto');
   const [providerStatusMap, setProviderStatusMap] = useState<Partial<Record<AIProvider, boolean>>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -1301,7 +1301,11 @@ export default function ChatPage() {
   );
 
   const activeDescriptor = getModelDescriptor(model);
-  const isSelectedProviderConfigured = providerStatusMap[activeDescriptor.provider] ?? true;
+  const hasAnyExternal = Object.entries(providerStatusMap).some(
+    ([provider, configured]) => provider !== 'native' && Boolean(configured)
+  );
+  const isSelectedProviderConfigured =
+    model === 'auto' ? hasAnyExternal : providerStatusMap[activeDescriptor.provider] ?? true;
 
   const welcomeStarterCards = [
     {
@@ -1416,6 +1420,9 @@ export default function ChatPage() {
             onChange={(e) => setModel(e.target.value)}
             className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none appearance-none pr-7"
           >
+            <optgroup label="Intelligent Routing">
+              <option value="auto">ApexAI Auto (Smart Router) {hasAnyExternal ? '✓' : '(Fallback Ready)'}</option>
+            </optgroup>
             <optgroup label="Google Gemini">
               <option value="gemini-2.0-flash">Gemini 2.0 Flash {providerStatusMap.google ? '✓' : '(Key Needed)'}</option>
               <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>

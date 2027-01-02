@@ -9,6 +9,11 @@ import {
   generateHonestLocalFallback,
   type ConversationalAnalysis,
 } from './conversation-intelligence';
+import {
+  isProviderCircuitOpen,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from './circuit-breaker';
 
 export type AIProvider =
   | 'openai'
@@ -331,6 +336,22 @@ export function isAnyExternalLLMConfigured(): boolean {
 }
 
 export function getModelDescriptor(modelId: string): ModelDescriptor {
+  if (modelId === 'auto') {
+    const anyExternal = isAnyExternalLLMConfigured();
+    return {
+      id: 'auto',
+      name: 'ApexAI Auto Router',
+      provider: anyExternal ? 'google' : 'native',
+      providerName: anyExternal ? 'Intelligent Router' : 'Offline Fallback',
+      description: 'Automatically picks the best healthy model based on task complexity, coding, or vision.',
+      badge: 'Smart Router',
+      isFree: true,
+      isRealLLM: anyExternal,
+      supportsVision: true,
+      tier: 'free',
+      contextWindow: 'Dynamic',
+    };
+  }
   const found = SUPPORTED_MODELS.find((m) => m.id === modelId);
   if (found) return found;
   return SUPPORTED_MODELS[SUPPORTED_MODELS.length - 1];
@@ -743,105 +764,136 @@ async function runSingleProviderAttempt(
   systemPrompt: string,
   abortSignal?: AbortSignal
 ) {
-  switch (descriptor.provider) {
-    case 'anthropic':
-      if (!isAnthropicConfigured()) throw new Error('ANTHROPIC_API_KEY not configured');
-      return attemptAnthropicStream({
-        modelId: descriptor.id,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+  if (descriptor.provider !== 'native' && isProviderCircuitOpen(descriptor.provider)) {
+    throw new Error(`${descriptor.providerName} circuit breaker temporarily open after repeated failures`);
+  }
 
-    case 'google':
-      if (!isGeminiConfigured()) throw new Error('GEMINI_API_KEY not configured');
-      return attemptGeminiStream({
-        modelId: descriptor.id,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+  try {
+    let result: {
+      readable: ReadableStream<Uint8Array>;
+      modelUsed: string;
+      providerUsed: AIProvider;
+      providerName: string;
+    };
 
-    case 'openai':
-      if (!isOpenAIConfigured()) throw new Error('OPENAI_API_KEY not configured');
-      return attemptOpenAICompatibleStream({
-        baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
-        apiKey: process.env.OPENAI_API_KEY!.trim(),
-        modelId: descriptor.id,
-        provider: 'openai',
-        providerName: 'OpenAI',
-        supportsVision: descriptor.supportsVision,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+    switch (descriptor.provider) {
+      case 'anthropic':
+        if (!isAnthropicConfigured()) throw new Error('ANTHROPIC_API_KEY not configured');
+        result = await attemptAnthropicStream({
+          modelId: descriptor.id,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
 
-    case 'groq':
-      if (!isGroqConfigured()) throw new Error('GROQ_API_KEY not configured');
-      return attemptOpenAICompatibleStream({
-        baseURL: 'https://api.groq.com/openai/v1',
-        apiKey: process.env.GROQ_API_KEY!.trim(),
-        modelId: descriptor.id,
-        provider: 'groq',
-        providerName: 'Groq Cloud',
-        supportsVision: false,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+      case 'google':
+        if (!isGeminiConfigured()) throw new Error('GEMINI_API_KEY not configured');
+        result = await attemptGeminiStream({
+          modelId: descriptor.id,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
 
-    case 'openrouter':
-      if (!isOpenRouterConfigured()) throw new Error('OPENROUTER_API_KEY not configured');
-      return attemptOpenAICompatibleStream({
-        baseURL: 'https://openrouter.ai/api/v1',
-        apiKey: process.env.OPENROUTER_API_KEY!.trim(),
-        modelId: descriptor.id,
-        provider: 'openrouter',
-        providerName: 'OpenRouter',
-        supportsVision: false,
-        messages,
-        systemPrompt,
-        abortSignal,
-        extraHeaders: {
-          'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
-          'X-Title': 'ApexAI Business Suite',
-        },
-      });
+      case 'openai':
+        if (!isOpenAIConfigured()) throw new Error('OPENAI_API_KEY not configured');
+        result = await attemptOpenAICompatibleStream({
+          baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
+          apiKey: process.env.OPENAI_API_KEY!.trim(),
+          modelId: descriptor.id,
+          provider: 'openai',
+          providerName: 'OpenAI',
+          supportsVision: descriptor.supportsVision,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
 
-    case 'ollama': {
-      if (!isOllamaConfigured()) throw new Error('OLLAMA_BASE_URL / OLLAMA_ENABLED not configured');
-      const baseURL = process.env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1';
-      const ollamaModel = descriptor.id.replace(/^ollama:/, '') || process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
-      return attemptOpenAICompatibleStream({
-        baseURL,
-        apiKey: 'ollama',
-        modelId: ollamaModel,
-        provider: 'ollama',
-        providerName: 'Ollama Local',
-        supportsVision: false,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+      case 'groq':
+        if (!isGroqConfigured()) throw new Error('GROQ_API_KEY not configured');
+        result = await attemptOpenAICompatibleStream({
+          baseURL: 'https://api.groq.com/openai/v1',
+          apiKey: process.env.GROQ_API_KEY!.trim(),
+          modelId: descriptor.id,
+          provider: 'groq',
+          providerName: 'Groq Cloud',
+          supportsVision: false,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
+
+      case 'openrouter':
+        if (!isOpenRouterConfigured()) throw new Error('OPENROUTER_API_KEY not configured');
+        result = await attemptOpenAICompatibleStream({
+          baseURL: 'https://openrouter.ai/api/v1',
+          apiKey: process.env.OPENROUTER_API_KEY!.trim(),
+          modelId: descriptor.id,
+          provider: 'openrouter',
+          providerName: 'OpenRouter',
+          supportsVision: false,
+          messages,
+          systemPrompt,
+          abortSignal,
+          extraHeaders: {
+            'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
+            'X-Title': 'ApexAI Business Suite',
+          },
+        });
+        break;
+
+      case 'ollama': {
+        if (!isOllamaConfigured()) throw new Error('OLLAMA_BASE_URL / OLLAMA_ENABLED not configured');
+        const baseURL = process.env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1';
+        const ollamaModel = descriptor.id.replace(/^ollama:/, '') || process.env.OLLAMA_MODEL?.trim() || 'llama3.2';
+        result = await attemptOpenAICompatibleStream({
+          baseURL,
+          apiKey: 'ollama',
+          modelId: ollamaModel,
+          provider: 'ollama',
+          providerName: 'Ollama Local',
+          supportsVision: false,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
+      }
+
+      case 'custom': {
+        if (!isCustomAIConfigured()) throw new Error('CUSTOM_AI_BASE_URL not configured');
+        result = await attemptOpenAICompatibleStream({
+          baseURL: process.env.CUSTOM_AI_BASE_URL!.trim(),
+          apiKey: process.env.CUSTOM_AI_API_KEY?.trim() || 'custom-key',
+          modelId: process.env.CUSTOM_AI_MODEL?.trim() || 'gpt-4o-mini',
+          provider: 'custom',
+          providerName: 'Custom Endpoint',
+          supportsVision: false,
+          messages,
+          systemPrompt,
+          abortSignal,
+        });
+        break;
+      }
+
+      default:
+        throw new Error('Selected fallback mode');
     }
 
-    case 'custom': {
-      if (!isCustomAIConfigured()) throw new Error('CUSTOM_AI_BASE_URL not configured');
-      return attemptOpenAICompatibleStream({
-        baseURL: process.env.CUSTOM_AI_BASE_URL!.trim(),
-        apiKey: process.env.CUSTOM_AI_API_KEY?.trim() || 'custom-key',
-        modelId: process.env.CUSTOM_AI_MODEL?.trim() || 'gpt-4o-mini',
-        provider: 'custom',
-        providerName: 'Custom Endpoint',
-        supportsVision: false,
-        messages,
-        systemPrompt,
-        abortSignal,
-      });
+    recordProviderSuccess(descriptor.provider);
+    return result;
+  } catch (err) {
+    if ((err as Error)?.name !== 'AbortError' && !abortSignal?.aborted) {
+      const msg = (err as Error)?.message || '';
+      if (!msg.includes('not configured') && !msg.includes('circuit breaker')) {
+        recordProviderFailure(descriptor.provider, msg);
+      }
     }
-
-    default:
-      throw new Error('Selected fallback mode');
+    throw err;
   }
 }
 
@@ -898,7 +950,7 @@ export async function dispatchStreamInference(
     if (candidateId === requested.id) continue;
     const candidate = getModelDescriptor(candidateId);
     const status = getProviderStatus();
-    if (!status[candidate.provider]) continue;
+    if (!status[candidate.provider] || isProviderCircuitOpen(candidate.provider)) continue;
 
     try {
       const result = await runSingleProviderAttempt(candidate, messages, systemPrompt, abortSignal);

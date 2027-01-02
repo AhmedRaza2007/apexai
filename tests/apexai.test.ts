@@ -48,6 +48,20 @@ import {
 } from '../lib/security';
 import { searchWebIntelligence } from '../lib/ai/web-search';
 import { verifyLemonSqueezySignature, verifyStripeSignature } from '../lib/webhook-security';
+import {
+  BUILTIN_SAFE_TOOLS,
+  classifyTaskComplexity,
+  evaluateSafeArithmetic,
+  executeToolCall,
+  selectOptimalModelForTask,
+  type AIToolDefinition,
+} from '../lib/ai/engine';
+import {
+  isProviderCircuitOpen,
+  recordProviderFailure,
+  recordProviderSuccess,
+  resetProviderCircuits,
+} from '../lib/ai/circuit-breaker';
 
 test('1-5. Multilingual & Follow-Up Intent Intelligence (English, Roman Urdu, Urdu, Hindi)', () => {
   const enGreet = detectLanguageAndIntent('Hi there!');
@@ -281,4 +295,102 @@ test('15. Phase 3 Security: Webhook HMAC Signatures & Per-User Behavioral Isolat
   assert.ok(alphaCfg.customRules.includes('Alpha only rule'));
   assert.notEqual(betaCfg.systemInstructions, 'User Alpha strict compliance mode');
   assert.equal(betaCfg.customRules.includes('Alpha only rule'), false);
+});
+
+test('16. Phase 4 Intelligence Engine: Complexity Classification, Auto-Routing, Circuit Breaker & Tool Protocol', async () => {
+  resetProviderCircuits();
+
+  // 1. Task complexity classification
+  const simpleGreet = classifyTaskComplexity({ prompt: 'Salam bhai' });
+  assert.equal(simpleGreet.complexity, 'simple');
+
+  const complexArch = classifyTaskComplexity({
+    prompt: 'Design a multi-tenant PostgreSQL architecture and security migration roadmap for our SaaS platform',
+  });
+  assert.equal(complexArch.complexity, 'complex');
+  assert.equal(complexArch.capability, 'reasoning');
+
+  const visionTask = classifyTaskComplexity({
+    prompt: 'Check this screenshot',
+    hasImages: true,
+  });
+  assert.equal(visionTask.capability, 'vision');
+
+  // 2. Smart auto-routing with mock configured provider status
+  const mockStatus = {
+    openai: true,
+    google: true,
+    anthropic: false,
+    groq: true,
+    openrouter: false,
+    ollama: false,
+    custom: false,
+    native: true,
+  };
+
+  const routedVision = selectOptimalModelForTask({
+    classification: visionTask,
+    requestedModelId: 'auto',
+    providerStatus: mockStatus,
+    circuitCheck: () => false,
+  });
+  assert.equal(routedVision.routingMode, 'auto');
+  assert.equal(routedVision.modelId, 'gpt-4o');
+
+  // 3. Circuit breaker opens after 3 failures & skips broken provider
+  recordProviderFailure('openai', 'HTTP 503', 1000);
+  recordProviderFailure('openai', 'HTTP 503', 2000);
+  assert.equal(isProviderCircuitOpen('openai', 2500), false);
+  recordProviderFailure('openai', 'HTTP 503', 3000);
+  assert.equal(isProviderCircuitOpen('openai', 4000), true);
+
+  const reroutedVision = selectOptimalModelForTask({
+    classification: visionTask,
+    requestedModelId: 'auto',
+    providerStatus: mockStatus,
+    circuitCheck: (p) => isProviderCircuitOpen(p, 4000),
+  });
+  assert.equal(reroutedVision.modelId, 'gemini-2.0-flash');
+
+  // Half-open recovery after cooldown + success resets circuit
+  assert.equal(isProviderCircuitOpen('openai', 70000), false);
+  recordProviderSuccess('openai');
+  assert.equal(isProviderCircuitOpen('openai', 71000), false);
+
+  // 4. Safe arithmetic & confirmation-gated tool protocol
+  assert.equal(evaluateSafeArithmetic('(1200 * 1.5) - 300'), 1500);
+  assert.throws(() => evaluateSafeArithmetic('process.exit(1)'));
+
+  const mathResult = await executeToolCall(BUILTIN_SAFE_TOOLS, {
+    id: 'c1',
+    name: 'evaluate_math',
+    arguments: { expression: '42 * 2' },
+  });
+  assert.equal(mathResult.status, 'executed');
+  assert.ok(mathResult.output.includes('84'));
+
+  const sensitiveTools: AIToolDefinition[] = [
+    ...BUILTIN_SAFE_TOOLS,
+    {
+      name: 'delete_production_table',
+      description: 'Destructive operation',
+      parameters: { type: 'object', properties: {}, required: [] },
+      requiresConfirmation: true,
+      execute: () => 'deleted',
+    },
+  ];
+  const blockedSensitive = await executeToolCall(sensitiveTools, {
+    id: 'c2',
+    name: 'delete_production_table',
+    arguments: {},
+  });
+  assert.equal(blockedSensitive.status, 'requires_confirmation');
+
+  const approvedSensitive = await executeToolCall(
+    sensitiveTools,
+    { id: 'c3', name: 'delete_production_table', arguments: {} },
+    new Set(['delete_production_table'])
+  );
+  assert.equal(approvedSensitive.status, 'executed');
+  assert.equal(approvedSensitive.output, 'deleted');
 });

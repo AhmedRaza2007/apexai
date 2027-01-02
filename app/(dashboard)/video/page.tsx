@@ -5,20 +5,11 @@ import Link from 'next/link';
 import {
   Video,
   Sparkles,
-  Play,
-  Pause,
   Download,
-  Share2,
-  Clock,
-  Layers,
   Wand2,
-  Image as ImageIcon,
   Film,
-  CheckCircle2,
   AlertCircle,
   RefreshCw,
-  Maximize2,
-  Trash2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -38,7 +29,6 @@ import {
 import {
   getClientSubscription,
   deductVideoCredits,
-  SUBSCRIPTION_PLANS,
 } from '@/lib/subscription';
 
 export default function VideoStudioPage() {
@@ -60,16 +50,18 @@ export default function VideoStudioPage() {
   const [enhancedActive, setEnhancedActive] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
 
   useEffect(() => {
-    const sub = getClientSubscription();
-    setCreditBalance(sub.videoCreditsBalance);
-    const saved = getLocalVideoProjects();
-    setHistory(saved);
-    if (saved.length > 0) {
-      setActiveProject(saved[0]);
-    }
+    const timer = setTimeout(() => {
+      const sub = getClientSubscription();
+      setCreditBalance(sub.videoCreditsBalance);
+      const saved = getLocalVideoProjects();
+      setHistory(saved);
+      if (saved.length > 0) {
+        setActiveProject(saved[0]);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   const requiredCredits = calculateVideoCreditCost(duration, resolution);
@@ -147,17 +139,6 @@ export default function VideoStudioPage() {
     }
   };
 
-  const togglePlay = () => {
-    if (!videoRef.current) return;
-    if (isPlaying) {
-      videoRef.current.pause();
-      setIsPlaying(false);
-    } else {
-      videoRef.current.play();
-      setIsPlaying(true);
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Header Bar */}
@@ -197,7 +178,7 @@ export default function VideoStudioPage() {
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-950/40 p-4 text-xs text-amber-200">
           <AlertCircle className="h-5 w-5 shrink-0 text-amber-400 mt-0.5" />
           <div className="flex-1 space-y-1">
-            <p className="font-semibold text-amber-300">Credit Balance Notice</p>
+            <p className="font-semibold text-amber-300">Video Generation Notice</p>
             <p className="leading-relaxed text-amber-200/90">{errorNotice}</p>
           </div>
           <Link href="/pricing">
@@ -430,8 +411,6 @@ export default function VideoStudioPage() {
                     playsInline
                     loop
                     className="w-full h-full object-contain"
-                    onPlay={() => setIsPlaying(true)}
-                    onPause={() => setIsPlaying(false)}
                   />
                 </div>
               ) : (

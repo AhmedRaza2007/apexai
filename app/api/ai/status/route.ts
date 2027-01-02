@@ -8,6 +8,7 @@ import {
   isAnyExternalLLMConfigured,
   SUPPORTED_MODELS,
 } from '@/lib/ai/providers';
+import { getProviderCircuitStates } from '@/lib/ai/circuit-breaker';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -29,6 +30,7 @@ export async function GET(req: NextRequest) {
       mode: anyLLM ? 'external-llm-active' : 'rule-based-fallback-only',
       recommendedModel: getRecommendedAvailableModelId(),
       providers: providersStatus,
+      circuits: getProviderCircuitStates(),
       supportedModels: SUPPORTED_MODELS,
       health,
       behavioralConfig: {
